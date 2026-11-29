@@ -5,18 +5,19 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
-import { resolveTranscriber } from './speech.js';
+import { resolveSpeech } from './speech.js';
 
 /**
- * Live check (costs a few paise, needs internet and SARVAM_API_KEY): records a Marathi question
+ * Live check (costs a few paise, needs internet and SARVAM_API_KEY): reads a Marathi answer aloud
+ * with Sarvam text-to-speech and records a Marathi question
  * with Electron's own recorder (WebM/Opus, as the Insights screen sends) and sends it to Sarvam.
  * Electron ignores Chromium's fake-audio-file switch, so the sample is played into the recorder
  * through Web Audio; the microphone permission itself is covered by test:demo-ui.
  * Usage: npm run test:voice-live [-- path/to/your-question.wav]
  * Without a file, macOS speaks a sample question with its Hindi voice (an approximation of Marathi).
  */
-const transcribe = resolveTranscriber();
-if (!transcribe) throw new Error('Add SARVAM_API_KEY to the .env file first.');
+const speech = resolveSpeech();
+if (!speech) throw new Error('Add SARVAM_API_KEY to the .env file first.');
 const work = mkdtempSync(join(tmpdir(), 'stockroom-voice-'));
 const question = 'आज किती विक्री झाली?';
 const wav = process.argv[2] ? resolve(process.argv[2]) : join(work, 'question.wav');
@@ -51,9 +52,16 @@ try {
     return { base64: btoa(binary), mimeType: recorder.mimeType };
   });
   assert.match(recorded.mimeType, /^audio\/webm/);
-  const text = await transcribe(Buffer.from(recorded.base64, 'base64'), 'audio/webm', 'mr');
+  const text = await speech.transcribe(Buffer.from(recorded.base64, 'base64'), 'audio/webm');
   process.stdout.write(`Sent ${recorded.mimeType}; Sarvam heard: "${text}"\n`);
   assert.match(text, /किती/, 'Expected the Marathi question to be recognised');
+  const reply = 'आज दोन्ही शाखा मिळून ₹1,24,500 ची विक्री झाली.';
+  const spoken = await speech.speak(reply);
+  // MP3 starts with an ID3 tag or a frame sync byte.
+  assert.ok(spoken.length > 5000 && (Buffer.from(spoken.subarray(0, 3)).toString() === 'ID3' || spoken[0] === 0xff), 'Expected MP3 audio of the answer');
+  const heardBack = await speech.transcribe(new Uint8Array(spoken), 'audio/mpeg');
+  process.stdout.write(`Read aloud ${spoken.length} bytes of MP3; heard back: "${heardBack}"\n`);
+  assert.match(heardBack, /विक्री/);
   process.stdout.write('Live voice check passed\n');
 } finally {
   await desktop.close();

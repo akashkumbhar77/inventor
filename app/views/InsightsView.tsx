@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Mic, Sparkles } from "lucide-react";
+import { Mic, Sparkles, Square, Volume2 } from "lucide-react";
 import { PageHeading, Unavailable, useBranchNames, money, type ScreenProps } from "./shared.js";
 import { useLanguage } from "../Language.js";
 import { ProductForm, emptyProduct, type ProductFormValues } from "./ProductForm.js";
 import { ColumnChart, Heatmap, RankedBars, compactRupees } from "./Charts.js";
 import { buildInsights, type DemoInsight } from "../../src/demo/insights.js";
 import { draftProductFromText } from "../../src/demo/product-draft.js";
-import { askDemoAssistant, fetchDemoAnalytics, transcribeDemoQuestion, type AssistantChartData, type DemoAnalytics } from "../../src/demo/operations-client.js";
+import { askDemoAssistant, fetchDemoAnalytics, speakDemoAnswer, transcribeDemoQuestion, type AssistantChartData, type DemoAnalytics } from "../../src/demo/operations-client.js";
 import type { DemoProduct } from "../../src/demo/store.js";
-import { maxSpeechSeconds } from "../../src/demo/speech.js";
+import { maxSpeechSeconds, maxSpokenCharacters } from "../../src/demo/speech.js";
 
 const sample = "Demo earbuds Pro - Rs 4,999\nWireless earbuds, white, 30 hour battery, USB-C case";
 const suggestions = [
@@ -92,10 +92,47 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
   const latest = useRef<HTMLDivElement>(null);
   const [voice, setVoice] = useState<"idle" | "recording" | "hearing">("idle");
   const recording = useRef<MediaRecorder | null>(null);
-  const askLatest = useRef<(text: string) => Promise<void>>(async () => {});
+  const askLatest = useRef<(text: string, spoken: boolean) => Promise<void>>(async () => {});
+  const [reading, setReading] = useState<{ index: number; playing: boolean } | null>(null);
+  const player = useRef<HTMLAudioElement | null>(null);
+  const readRequest = useRef(0);
 
-  // Never leave the microphone open after leaving the screen or switching branch; the recording is discarded.
-  useEffect(() => () => { const recorder = recording.current; recording.current = null; recorder?.stop(); }, [branch]);
+  function stopReading() {
+    readRequest.current += 1;
+    player.current?.pause();
+    player.current = null;
+    setReading(null);
+  }
+
+  async function readAloud(index: number, text: string) {
+    stopReading();
+    const request = readRequest.current;
+    setReading({ index, playing: false });
+    try {
+      const url = URL.createObjectURL(await speakDemoAnswer(text));
+      if (request !== readRequest.current) { URL.revokeObjectURL(url); return; }
+      const audio = new Audio(url);
+      const finish = () => { URL.revokeObjectURL(url); if (player.current === audio) { player.current = null; setReading(null); } };
+      audio.onended = finish;
+      audio.onpause = finish;
+      player.current = audio;
+      await audio.play();
+      setReading({ index, playing: true });
+    } catch (error) {
+      if (request !== readRequest.current) return;
+      setReading(null);
+      setChatError(error instanceof Error && error.name !== "NotAllowedError" ? error.message : t("The answer could not be played. Tap Listen to try again.", "उत्तर ऐकवता आले नाही. पुन्हा प्रयत्नासाठी ऐका वर टॅप करा."));
+    }
+  }
+
+  // Never leave the microphone open or keep talking after leaving the screen or switching branch.
+  useEffect(() => () => {
+    const recorder = recording.current;
+    recording.current = null;
+    recorder?.stop();
+    readRequest.current += 1;
+    player.current?.pause();
+  }, [branch]);
 
   useEffect(() => {
     if (!ready) return;
@@ -106,7 +143,8 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
 
   useEffect(() => { latest.current?.scrollIntoView({ block: "nearest" }); }, [turns, asking]);
 
-  async function ask(text: string) {
+  /** A spoken question gets its answer read aloud too. */
+  async function ask(text: string, spoken = false) {
     const trimmed = text.trim();
     if (!trimmed || asking) return;
     const conversation = [...turns, { role: "user" as const, text: trimmed }];
@@ -117,6 +155,7 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
     try {
       const result = await askDemoAssistant(branch, conversation.slice(-10).map(turn => ({ role: turn.role, text: turn.text })));
       setTurns([...conversation, { role: "assistant", text: result.answer, chart: result.chart }]);
+      if (spoken && result.answer.length <= maxSpokenCharacters) void readAloud(conversation.length, result.answer);
     } catch (error) {
       setTurns(turns);
       setQuestion(trimmed);
@@ -153,8 +192,8 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
       setVoice("idle");
       if (cancelled || !chunks.length) return;
       setVoice("hearing");
-      transcribeDemoQuestion(new Blob(chunks, { type: recorder.mimeType }), locale)
-        .then(heard => heard ? askLatest.current(heard) : setChatError(t("Nothing was heard. Tap Speak and try again.", "काहीही ऐकू आले नाही. बोला वर टॅप करून पुन्हा प्रयत्न करा.")))
+      transcribeDemoQuestion(new Blob(chunks, { type: recorder.mimeType }))
+        .then(heard => heard ? askLatest.current(heard, true) : setChatError(t("Nothing was heard. Tap Speak and try again.", "काहीही ऐकू आले नाही. बोला वर टॅप करून पुन्हा प्रयत्न करा.")))
         .catch((error: unknown) => setChatError(error instanceof Error ? error.message : t("Your question could not be heard. Type it instead.", "प्रश्न ऐकू आला नाही. तो टाइप करा.")))
         .finally(() => setVoice("idle"));
     };
@@ -194,7 +233,7 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
           <h2 id="assistant-heading">{t("Ask about your shop", "दुकानाबद्दल विचारा")}</h2>
           {turns.length > 0 && <button className="text-button" disabled={asking} onClick={() => { setTurns([]); setChatError(""); }}>{t("New conversation", "नवीन संभाषण")}</button>}
         </div>
-        <p className="ai-badge"><Sparkles size={15} aria-hidden="true" /> {t("Answers come from Claude AI (Anthropic) using read-only lookups of the fictional demo data. It cannot change anything. Check important figures. Spoken questions are recorded and sent to Sarvam AI to turn them into text.", "Claude AI (Anthropic) काल्पनिक प्रात्यक्षिक माहिती केवळ वाचून उत्तरे देते; त्याला माहिती बदलता येत नाही. महत्त्वाची आकडेवारी तपासा. बोलून विचारलेले प्रश्न रेकॉर्ड करून मजकुरात बदलण्यासाठी Sarvam AI कडे पाठवले जातात.")}</p>
+        <p className="ai-badge"><Sparkles size={15} aria-hidden="true" /> {t("Answers come from Claude AI (Anthropic) using read-only lookups of the fictional demo data. It cannot change anything. Check important figures. Spoken questions and answers read aloud go through Sarvam AI (speech to text and text to speech).", "Claude AI (Anthropic) काल्पनिक प्रात्यक्षिक माहिती केवळ वाचून उत्तरे देते; त्याला माहिती बदलता येत नाही. महत्त्वाची आकडेवारी तपासा. बोलून विचारलेले प्रश्न आणि मोठ्याने वाचलेली उत्तरे Sarvam AI मार्फत जातात.")}</p>
         <div className="chat-log" aria-live="polite">
           {turns.length === 0 && (
             <div className="chat-suggestions">
@@ -207,6 +246,12 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
               <span className="chat-role">{turn.role === "user" ? t("You", "तुम्ही") : t("Assistant", "सहाय्यक")}</span>
               <p>{turn.text}</p>
               {turn.chart && <AnswerChart chart={turn.chart} />}
+              {turn.role === "assistant" && turn.text.length <= maxSpokenCharacters && (
+                <button type="button" className="text-button" aria-pressed={reading?.index === index} onClick={() => (reading?.index === index ? stopReading() : void readAloud(index, turn.text))}>
+                  {reading?.index === index ? <Square size={16} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
+                  {reading?.index !== index ? t("Listen", "ऐका") : reading.playing ? t("Stop", "थांबवा") : t("Getting audio…", "आवाज तयार होत आहे…")}
+                </button>
+              )}
             </div>
           ))}
           {asking && <div className="chat-turn assistant pending"><span className="chat-role">{t("Assistant", "सहाय्यक")}</span><p>{t("Looking at the shop data…", "दुकानाची माहिती तपासत आहे…")}</p></div>}

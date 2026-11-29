@@ -102,14 +102,14 @@ export async function askDemoAssistant(branch: 'branch-a' | 'branch-b', conversa
 }
 
 /** Sends a recorded question for speech-to-text and returns the words heard. */
-export async function transcribeDemoQuestion(audio: Blob, locale: 'en' | 'mr'): Promise<string> {
+export async function transcribeDemoQuestion(audio: Blob): Promise<string> {
   const bytes = new Uint8Array(await audio.arrayBuffer());
   let binary = '';
   for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
   const mimeType = audio.type.split(';')[0] || 'audio/webm';
   let response: Response;
   try {
-    response = await fetch('/api/demo/transcribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ audio: btoa(binary), mimeType, locale }), signal: AbortSignal.timeout(45_000) });
+    response = await fetch('/api/demo/transcribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ audio: btoa(binary), mimeType }), signal: AbortSignal.timeout(45_000) });
   } catch {
     throw new Error('The speech service did not respond. Check the connection and try again.');
   }
@@ -118,6 +118,22 @@ export async function transcribeDemoQuestion(audio: Blob, locale: 'en' | 'mr'): 
     throw new Error(parsed.success ? parsed.data.message : 'Your question could not be heard. Try again or type it.');
   }
   return z.object({ text: z.string().max(4000) }).parse(await response.json()).text;
+}
+
+/** Reads an answer aloud: returns playable audio of the text. */
+export async function speakDemoAnswer(text: string): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch('/api/demo/speak', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(45_000) });
+  } catch {
+    throw new Error('The speech service did not respond. Check the connection and try again.');
+  }
+  if (!response.ok) {
+    const parsed = z.object({ message: z.string().max(300) }).safeParse(await response.json().catch(() => null));
+    throw new Error(parsed.success ? parsed.data.message : 'This answer could not be read aloud.');
+  }
+  const { audio, mimeType } = z.object({ audio: z.string().max(8_000_000), mimeType: z.literal('audio/mpeg') }).parse(await response.json());
+  return new Blob([Uint8Array.from(atob(audio), character => character.charCodeAt(0))], { type: mimeType });
 }
 
 const totalsSchema = z.object({ totalPaise: count, bills: count, units: count, averageBillPaise: count });

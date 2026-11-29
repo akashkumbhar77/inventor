@@ -6,10 +6,23 @@ import { createDemoServer } from '../demo/server.js';
 if (await fetch('http://127.0.0.1:4311/api/demo/catalog').then(() => true, () => false)) {
   throw new Error('Stop the demo API on port 4311 (npm run demo) before running this test.');
 }
-const heard: { bytes: number; mimeType: string; locale: string }[] = [];
+/** 1.5 s of silence as a WAV file, so read-aloud really plays in the test. */
+function silentWav(): Uint8Array {
+  const samples = 24000;
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + samples * 2, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write('data', 36); wav.writeUInt32LE(samples * 2, 40);
+  return wav;
+}
+const heard: { bytes: number; mimeType: string }[] = [];
+const spoken: string[] = [];
 const demoApi = await createDemoServer({
   assistantProvider: { name: 'Anthropic', model: 'claude-opus-5-5', client: { messages: { create: async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'आज दोन्ही शाखांमध्ये विक्री झाली.' }] }) } } } as never,
-  transcriber: async (audio, mimeType, locale) => { heard.push({ bytes: audio.length, mimeType, locale }); return 'आज किती विक्री झाली?'; },
+  speech: {
+    transcribe: async (audio, mimeType) => { heard.push({ bytes: audio.length, mimeType }); return 'आज किती विक्री झाली?'; },
+    speak: async text => { spoken.push(text); return silentWav(); },
+  },
 });
 const application = await electron.launch({ args: ['.', '--use-fake-device-for-media-stream'] });
 try {
@@ -105,6 +118,18 @@ try {
   assert.equal(heard.length, 1);
   assert.equal(heard[0]!.mimeType, 'audio/webm');
   assert.ok(heard[0]!.bytes > 1000, `Expected a real recording, received ${heard[0]!.bytes} bytes`);
+  // A spoken question gets its answer read aloud; the button returns to Listen when it ends.
+  // "Stop" shows only while the audio is really playing; a blocked or broken source falls back to Listen with an error.
+  const answer = page.locator('.chat-turn.assistant').last();
+  await answer.getByRole('button', { name: 'Stop' }).waitFor({ timeout: 10_000 });
+  await answer.getByRole('button', { name: 'Listen' }).waitFor({ timeout: 10_000 });
+  assert.deepEqual(spoken, ['आज दोन्ही शाखांमध्ये विक्री झाली.']);
+  await answer.getByRole('button', { name: 'Listen' }).click();
+  await answer.getByRole('button', { name: 'Stop' }).waitFor({ timeout: 10_000 });
+  await answer.getByRole('button', { name: 'Stop' }).click();
+  await answer.getByRole('button', { name: 'Listen' }).waitFor();
+  assert.equal(spoken.length, 2);
+  assert.equal(await page.locator('.assistant').getByRole('alert').count(), 0);
   // Still nothing beyond the preview's own origin.
   assert.equal(await page.evaluate(async () => fetch('http://127.0.0.1:4311/api/demo/catalog').then(() => 'reached', () => 'blocked')), 'blocked');
   assert.deepEqual(errors, []);

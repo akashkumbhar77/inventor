@@ -51,7 +51,7 @@ function registerAssets(): void {
       }
       const response = await net.fetch(pathToFileURL(target).href);
       const headers = new Headers(response.headers);
-      headers.set('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src ${counterMode ? "'none'" : "'self'"}; object-src 'none'; base-uri 'none'`);
+      headers.set('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; ${counterMode ? "connect-src 'none'" : "connect-src 'self'; media-src blob:"}; object-src 'none'; base-uri 'none'`);
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
     } catch {
       return new Response('Not found', { status: 404 });
