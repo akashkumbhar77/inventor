@@ -34,28 +34,29 @@ export function parseServerAddress(address: string, testMode: boolean): string {
 }
 
 /** Trades the owner's one-time connection code for this counter's device secret. A new counter omits `branchId`: the code decides it. */
-export async function enrolCounter(input: { url: string; deviceId: string; branchId?: string; code: string; appVersion: string }, send: typeof fetch = fetch): Promise<{ secret: string; branchId: string }> {
+export async function enrolCounter(input: { url: string; deviceId: string; branchId?: string; code: string; appVersion: string; localLastSequence?: number; replaces?: string }, send: typeof fetch = fetch): Promise<{ secret: string; branchId: string }> {
   const requestId = randomUUID();
   let response: Response;
   try {
     response = await send(new URL('/sync/v1/enrol', input.url), {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-request-id': requestId },
-      body: JSON.stringify({ deviceId: input.deviceId, branchId: input.branchId, enrolmentCode: input.code.trim(), appVersion: input.appVersion }),
+      body: JSON.stringify({ deviceId: input.deviceId, branchId: input.branchId, enrolmentCode: input.code.trim(), appVersion: input.appVersion, localLastSequence: input.localLastSequence, replaces: input.replaces }),
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
     throw new ConnectionCheckError(`Could not reach the server at ${input.url}. Check it is running and this laptop is on the same network.`, requestId, { cause: error });
   }
-  const body = await response.json().catch(() => ({})) as { secret?: unknown; branchId?: unknown; message?: unknown };
+  const body = await response.json().catch(() => ({})) as { secret?: unknown; branchId?: unknown; message?: unknown; code?: unknown };
   if (!response.ok || typeof body.secret !== 'string' || typeof body.branchId !== 'string') {
-    throw new ConnectionCheckError(`${typeof body.message === 'string' ? body.message : `The server refused the code (HTTP ${response.status}).`} (ref ${requestId.slice(0, 8)})`, requestId);
+    throw new ConnectionCheckError(`${typeof body.message === 'string' ? body.message : `The server refused the code (HTTP ${response.status}).`} (ref ${requestId.slice(0, 8)})`,
+      requestId, undefined, typeof body.code === 'string' ? body.code : null);
   }
   return { secret: body.secret, branchId: body.branchId };
 }
 
 export class ConnectionCheckError extends Error {
-  constructor(message: string, readonly requestId: string | null = null, options?: ErrorOptions) {
+  constructor(message: string, readonly requestId: string | null = null, options?: ErrorOptions, readonly code: string | null = null) {
     super(message, options);
   }
 }

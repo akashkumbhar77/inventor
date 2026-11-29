@@ -8,6 +8,7 @@ import { completeSale, type SaleRequest, type SaleResult } from './sale.js';
 import { findPhone } from './serials.js';
 import { addProduct, adjustStock, editProduct, linkBarcode, receiveStock, stockValue, type NewProduct, type ProductEdit, type StockAdjustment, type StockReceipt } from './stock.js';
 import { can } from '../domain/permissions.js';
+import { isRestoreBlocked, RESTORE_BLOCK_MESSAGE } from './restore.js';
 
 /**
  * Main-process counter session. The signed-in user and the branch are held here and never accepted from the UI.
@@ -20,6 +21,12 @@ export function createCounterSession(database: DatabaseSync, shop: ShopProfile, 
   const requireActor = (): Actor => {
     if (!actor) throw new Error('Sign in first');
     return actor;
+  };
+  /** Anything that writes a change to sync: refused while a restore from backup is unresolved (D3), so no number is reused. */
+  const writer = (): Actor => {
+    const user = requireActor();
+    if (isRestoreBlocked(database)) throw new Error(RESTORE_BLOCK_MESSAGE);
+    return user;
   };
   return {
     users: () => listSignInUsers(database),
@@ -95,18 +102,18 @@ export function createCounterSession(database: DatabaseSync, shop: ShopProfile, 
       database.prepare("INSERT INTO audit_events (id, user_id, action, entity_id, created_at) VALUES (?, ?, 'bill.emailed', ?, ?)")
         .run(randomUUID(), user.userId, saleId, new Date(clock()).toISOString());
     },
-    addProduct: (product: NewProduct) => addProduct(database, requireActor(), product, clock()),
-    linkBarcode: (link: { sku: string; barcode: string }) => linkBarcode(database, requireActor(), link, clock()),
-    receiveStock: (receipt: StockReceipt) => receiveStock(database, requireActor(), receipt, clock()),
-    editProduct: (edit: ProductEdit) => editProduct(database, requireActor(), edit, clock()),
-    adjustStock: (adjustment: StockAdjustment) => adjustStock(database, requireActor(), adjustment, clock()),
+    addProduct: (product: NewProduct) => addProduct(database, writer(), product, clock()),
+    linkBarcode: (link: { sku: string; barcode: string }) => linkBarcode(database, writer(), link, clock()),
+    receiveStock: (receipt: StockReceipt) => receiveStock(database, writer(), receipt, clock()),
+    editProduct: (edit: ProductEdit) => editProduct(database, writer(), edit, clock()),
+    adjustStock: (adjustment: StockAdjustment) => adjustStock(database, writer(), adjustment, clock()),
     stockValue: () => stockValue(database, requireActor(), clock()),
     findPhone(code: string) {
       requireActor();
       return findPhone(database, code);
     },
     completeSale(request: Omit<SaleRequest, 'branchId'>): SaleResult {
-      requireActor();
+      writer();
       const device = database.prepare('SELECT branch_id FROM devices').get();
       if (!device) throw new Error('Counter is not provisioned');
       return completeSale(database, requireActor(), { ...request, branchId: String(device.branch_id) }, clock());

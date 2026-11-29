@@ -14,6 +14,7 @@ function describe(status: CounterSyncStatus): string {
     case 'paused': return `Sync paused${waiting} – contact the owner${ref(status)}`;
     case 'refused': return `Server refused this counter – the owner can reconnect it with a new connection code${ref(status)}`;
     case 'error': return `Sync problem, retrying${waiting}${ref(status)}`;
+    case 'restored': return 'Restored from a backup – billing is stopped until the owner reconnects this counter with a new connection code';
   }
 }
 
@@ -25,6 +26,7 @@ export function SyncStatus({ signedIn, canConnect, onSessionEnded }: { signedIn:
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   // Each reading is tagged with the sign-in state it was requested under, so a reading taken before a sign-in can
   // never be mistaken for "sync ended the session".
@@ -55,7 +57,10 @@ export function SyncStatus({ signedIn, canConnect, onSessionEnded }: { signedIn:
     setBusy(true);
     setError('');
     try {
-      await counterApi.connectSync(server, code);
+      const result = await counterApi.connectSync(server, code);
+      if (result.replaced) {
+        setNotice(`Registered again as a replacement after a restore. ${result.known} change(s) were already on the server; ${result.remaining} are being sent now.${result.lost ? ` ${result.lost} change(s) made after the backup are missing here: the owner will see them under Sync issues and should count the stock.` : ''}`);
+      }
       setCode('');
       setOpen(false);
       refresh();
@@ -81,7 +86,8 @@ export function SyncStatus({ signedIn, canConnect, onSessionEnded }: { signedIn:
       <span role="status" data-testid="sync-status">{describe(status)}</span>
       {signedIn && connected && <button type="button" disabled={busy} onClick={syncNow}>Sync now</button>}
       {error && !open && <span className="counter-error" role="alert">{error}</span>}
-      {canConnect && (!connected || status.state === 'refused') && <button type="button" onClick={() => setOpen(!open)}>Connect to server</button>}
+      {notice && <span role="status" className="sync-notice">{notice} <button type="button" onClick={() => setNotice('')}>OK</button></span>}
+      {canConnect && (!connected || status.state === 'refused' || status.state === 'restored') && <button type="button" onClick={() => setOpen(!open)}>Connect to server</button>}
       {open && canConnect && (
         <form className="sync-connect" aria-label="Connect to server" onSubmit={event => { event.preventDefault(); void connect(); }}>
           <p>In the owner app, open Counters and choose <strong>Make a connection code</strong> for this branch. Enter what it shows.</p>

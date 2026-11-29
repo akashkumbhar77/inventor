@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { createWriteStream, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -163,6 +163,8 @@ const strip = (page: Page, text: RegExp) => page.getByTestId('sync-status').filt
 
 /** UI-created products only (SKUs A-…); the seeded demo products were never announced to the server. */
 const counterStock = () => onCounterDb(counter => Object.fromEntries(counter.prepare("SELECT sku, quantity FROM inventory WHERE sku GLOB 'A-[0-9]*' ORDER BY sku").all().map(row => [String(row.sku), Number(row.quantity)])));
+/** Branch stock on the server across every identity this counter has had. */
+const centralStockAll = async () => Object.fromEntries((await central.query<{ sku: string; quantity: number }>('SELECT sku, quantity FROM inventory_balance WHERE branch_id = $1 ORDER BY sku', [branchId])).rows.map(row => [row.sku, row.quantity]));
 const centralStock = async () => Object.fromEntries((await central.query<{ sku: string; quantity: number }>('SELECT sku, quantity FROM inventory_balance WHERE branch_id = $1 ORDER BY sku', [branchId])).rows.map(row => [row.sku, row.quantity]));
 const centralSaleCount = async () => Number((await central.query('SELECT COUNT(*)::int AS n FROM sale WHERE device_id = $1', [deviceId])).rows[0].n);
 async function waitForCentralSales(count: number): Promise<void> {
@@ -389,6 +391,58 @@ try {
   assert.ok(resolved[0]!.resolved_by_owner_id);
   step(`Gap operation paused the counter ("Sync paused – contact the owner"); the owner app showed it Paused, the owner resolved it on Sync issues (recorded as Rehearsal Owner), and ${invoices[5]} synced on Sync now; stock still matches`);
 
+  // G2. D3: the laptop is restored from a backup taken before its last sale.
+  await closeCounter();
+  const snapshot = join(profile, 'backup.db');
+  onCounterDb(counter => counter.exec(`VACUUM INTO '${snapshot}'`));
+  page = await openCounter(STAFF.cashier);
+  const lostInvoice = await sellCable(page);
+  await waitForCentralSales(7);
+  await strip(page, /^Synced at [^·]+$/);
+  await closeCounter();
+  copyFileSync(snapshot, counterPath);
+  for (const suffix of ['-wal', '-shm']) rmSync(`${counterPath}${suffix}`, { force: true });
+  page = await openCounter(STAFF.owner);
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  await strip(page, /^Restored from a backup/);
+  await page.getByRole('button', { name: 'Billing', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Search products' }).fill('Rehearsal cable');
+  await page.getByRole('button', { name: 'Add Rehearsal cable' }).click();
+  await page.getByRole('button', { name: 'UPI' }).click();
+  await page.getByRole('button', { name: /Complete sale/ }).click();
+  await page.getByRole('alert').filter({ hasText: 'restored from a backup' }).first().waitFor();
+  await owner.reload();
+  await owner.getByRole('button', { name: 'Counters' }).click();
+  await owner.getByRole('button', { name: 'Make a connection code' }).click();
+  const restoreCode = await owner.getByTestId('enrolment-code').innerText();
+  await page.getByRole('button', { name: 'Connect to server' }).click();
+  const reconnect = page.getByRole('form', { name: 'Connect to server' });
+  await reconnect.getByLabel('Server address').fill(`http://127.0.0.1:${port}`);
+  await reconnect.getByLabel('Connection code').fill(restoreCode);
+  await reconnect.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByText('Registered again as a replacement after a restore', { exact: false }).waitFor();
+  await strip(page, /^Synced at [^·]+$/);
+  const oldDeviceId = deviceId;
+  deviceId = onCounterDb(counter => String(counter.prepare("SELECT value FROM sync_state WHERE key = 'sync_device_id'").get()!.value));
+  assert.notEqual(deviceId, oldDeviceId);
+  await page.getByRole('button', { name: /Complete sale/ }).click();
+  const afterRestore = /[A-Z]\/\d{4}-\d{2}\/\d{4}/.exec(await page.getByTestId('invoice-number').innerText())?.[0];
+  assert.ok(afterRestore && Number(afterRestore.slice(-4)) > Number(lostInvoice.slice(-4)), `invoice ${afterRestore} comes after the lost ${lostInvoice}`);
+  await page.getByRole('button', { name: 'New bill' }).click();
+  await strip(page, /^Synced at [^·]+$/);
+  await owner.reload();
+  await owner.getByRole('button', { name: 'Counters' }).click();
+  await owner.getByRole('row', { name: new RegExp(oldDeviceId) }).getByText('Revoked').waitFor();
+  await owner.getByRole('row', { name: new RegExp(deviceId) }).getByText('Syncing').waitFor();
+  await owner.getByRole('button', { name: 'Sync issues' }).click();
+  await owner.getByText('restore lost changes').waitFor();
+  const serverStock = await centralStockAll();
+  const local = counterStock();
+  assert.equal(serverStock['A-000001'], local['A-000001']! - 1, 'the server is one cable lower: the sale made after the backup');
+  await closeCounter();
+  page = await openCounter(STAFF.cashier);
+  step(`Laptop restored from a backup taken before ${lostInvoice}: it detected the restore and refused to bill; the owner made a code in the browser and the counter re-registered as ${deviceId.slice(0, 8)}…; the old counter shows Revoked, the lost sale is raised under Sync issues, the next bill ${afterRestore} skips past the lost number, and the stock difference is exactly that sale`);
+
   // H. The owner deactivates the cashier, who is signed in on the counter: at the next sync the counter signs them out.
   await owner.getByRole('button', { name: 'Staff', exact: true }).click();
   await owner.getByRole('row', { name: new RegExp(STAFF.cashier.name) }).getByRole('button', { name: 'Deactivate' }).click();
@@ -421,12 +475,12 @@ try {
   for (const id of counterRequests) assert.ok(serverLines.some(line => line.message === 'http.request' && line.requestId === id), `counter request ${id} is in the server log`);
   assert.ok(unanswered.length >= 2 && unanswered.every(line => typeof line.requestId === 'string' && JSON.stringify(line.error).includes('ECONNREFUSED')),
     'unanswered requests are logged with their request ID and the real reason (ECONNREFUSED)');
-  for (const event of ['counter.started', 'sync.connect_failed', 'sync.connected', 'sync.pushed', 'sync.pulled', 'sync.failed', 'sync.state', 'session.ended_by_sync', 'counter.stopped']) {
+  for (const event of ['counter.started', 'sync.connect_failed', 'sync.connected', 'sync.reregistered', 'sync.pushed', 'sync.pulled', 'sync.failed', 'sync.state', 'session.ended_by_sync', 'counter.stopped']) {
     assert.ok(counterLines.some(line => line.event === event), `counter log has ${event}`);
   }
   assert.ok(counterLines.some(line => line.event === 'sync.state' && line.to === 'paused'));
   assert.ok(serverLines.some(line => line.message === 'sync.queue_paused' && line.requestId === badRequest));
-  for (const event of ['owner.setup_completed', 'owner.signed_in', 'staff.created', 'staff.updated', 'product.command_created', 'product.merge_decided', 'enrolment.code_created', 'enrolment.failed', 'enrolment.completed', 'sync.pulled', 'sync.issue_resolved', 'owner.signed_out']) {
+  for (const event of ['owner.setup_completed', 'owner.signed_in', 'staff.created', 'staff.updated', 'product.command_created', 'product.merge_decided', 'enrolment.code_created', 'enrolment.failed', 'enrolment.completed', 'sync.reconciled', 'sync.pulled', 'sync.issue_resolved', 'owner.signed_out']) {
     assert.ok(serverLines.some(line => line.message === event), `server log has ${event}`);
   }
   const centralText = JSON.stringify([

@@ -6,11 +6,12 @@ import { z } from 'zod';
 import { openCounterDatabase } from '../counter/database.js';
 import { createFileLog, describeError, type CounterLog } from '../counter/log.js';
 import { checkConnection, ConnectionCheckError, enrolCounter, isAllowedServerUrl, parseServerAddress } from '../counter/sync-connect.js';
+import { reregisterAsReplacement } from '../counter/restore.js';
 import { createSyncRunner } from '../counter/sync-runner.js';
 import { sendBillEmail, type EmailConfig } from '../counter/email.js';
 import type { ShopProfile } from '../counter/invoice.js';
 import { createCounterSession } from '../counter/session.js';
-import { BRANCH_CODES, isProvisioned } from '../counter/provision.js';
+import { BRANCH_CODES, isProvisioned, syncDeviceId } from '../counter/provision.js';
 import { createSyncConfigStore } from './sync-config.js';
 
 const ORIGIN = 'stockroom://app/';
@@ -95,7 +96,7 @@ export function registerCounter(): () => void {
   log('info', 'counter.started', { version: app.getVersion(), packaged: app.isPackaged, platform: process.platform });
   const database = openCounterDatabase(join(userData, 'counter.db'));
   const session = createCounterSession(database, shop);
-  const device = () => database.prepare('SELECT id, branch_id FROM devices').get() as { id: string; branch_id: string } | undefined;
+  const device = () => database.prepare('SELECT id, branch_id, last_sequence FROM devices').get() as { id: string; branch_id: string; last_sequence: number } | undefined;
   const syncConfig = createSyncConfigStore(userData, log);
   const pendingDeviceId = (): string => {
     database.prepare("INSERT INTO sync_state (key, value) VALUES ('pending_device_id', ?) ON CONFLICT (key) DO NOTHING").run(randomUUID());
@@ -123,7 +124,7 @@ export function registerCounter(): () => void {
       const config = syncConfig.load();
       const current = device();
       // Re-checked every round: a test-mode http:// address stops syncing once the counter goes live.
-      return config && current && isAllowedServerUrl(config.url, session.testMode()) ? { url: config.url, secret: config.secret, deviceId: String(current.id) } : null;
+      return config && current && isAllowedServerUrl(config.url, session.testMode()) ? { url: config.url, secret: config.secret, deviceId: syncDeviceId(database) } : null;
     },
   });
   sync.nudge();
@@ -145,7 +146,7 @@ export function registerCounter(): () => void {
     sync.nudge();
     return result;
   });
-  handle('counter:syncStatus', none, () => ({ ...sync.status(), deviceId: device()?.id ?? null, server: syncConfig.load()?.url ?? null, signedInUserId: session.signedInUserId() }));
+  handle('counter:syncStatus', none, () => ({ ...sync.status(), deviceId: device() ? syncDeviceId(database) : null, server: syncConfig.load()?.url ?? null, signedInUserId: session.signedInUserId() }));
   handle('counter:syncNow', none, async () => {
     // Any signed-in role may retry: sync moves no business data that role could not already see.
     if (!session.signedIn()) throw new Error('Sign in first');
@@ -157,19 +158,34 @@ export function registerCounter(): () => void {
     const userId = current && session.users().length > 0 ? session.authorize('users.manage', 'Only the owner can connect this counter to the server').userId : null;
     const url = parseServerAddress(server, session.testMode());
     // The ID is kept before the server sees it, so a connect interrupted after the server registered it can simply be retried.
-    const deviceId = current ? String(current.id) : pendingDeviceId();
+    const deviceId = current ? syncDeviceId(database) : pendingDeviceId();
     try {
-      const enrolled = await enrolCounter({ url, deviceId, branchId: current ? String(current.branch_id) : undefined, code, appVersion: app.getVersion() });
-      if (!current) provisionFromServer(deviceId, enrolled.branchId);
+      let enrolled: { secret: string; branchId: string };
+      let replacement: Awaited<ReturnType<typeof reregisterAsReplacement>> | null = null;
+      try {
+        enrolled = await enrolCounter({
+          url, deviceId, branchId: current ? String(current.branch_id) : undefined, code, appVersion: app.getVersion(),
+          localLastSequence: current ? Number(current.last_sequence) : undefined,
+        });
+      } catch (error) {
+        // D3: restored from a backup (the server holds more of its changes) or revoked: register again as a replacement.
+        if (!(current && error instanceof ConnectionCheckError && (error.code === 'ENROL_RESTORED' || error.code === 'ENROL_REVOKED'))) throw error;
+        replacement = await reregisterAsReplacement(database, { url, code, appVersion: app.getVersion() });
+        enrolled = { secret: replacement.secret, branchId: String(current.branch_id) };
+        log('warn', 'sync.reregistered', { userId, reason: error.code, previousDeviceId: replacement.previousDeviceId, deviceId: replacement.deviceId, known: replacement.known, remaining: replacement.remaining, lost: replacement.lost });
+      }
+      const id = replacement?.deviceId ?? deviceId;
+      if (!current) provisionFromServer(id, enrolled.branchId);
       // The secret was just issued, so this mainly proves the round trip; it also catches a server on another branch.
-      const checked = await checkConnection({ url, secret: enrolled.secret, deviceId }, enrolled.branchId);
+      const checked = await checkConnection({ url, secret: enrolled.secret, deviceId: id }, enrolled.branchId);
       syncConfig.save({ url, secret: enrolled.secret });
-      log('info', 'sync.connected', { userId, server: url, deviceId, branchId: enrolled.branchId, newCounter: !current, serverLastSequence: checked.lastSequence, serverPaused: checked.paused });
+      log('info', 'sync.connected', { userId, server: url, deviceId: id, branchId: enrolled.branchId, newCounter: !current, replacement: replacement !== null, serverLastSequence: checked.lastSequence, serverPaused: checked.paused });
+      sync.nudge();
+      return replacement ? { replaced: true, known: replacement.known, remaining: replacement.remaining, lost: Object.values(replacement.lost).reduce((sum, n) => sum + n, 0) } : { replaced: false };
     } catch (error) {
       log('warn', 'sync.connect_failed', { userId, server: url, deviceId, requestId: error instanceof ConnectionCheckError ? error.requestId : null, error: describeError(error) });
       throw new Error(error instanceof ConnectionCheckError ? error.message : (error as Error).message);
     }
-    sync.nudge();
   });
   handle('counter:addProduct', productSchema, input => session.addProduct(input));
   handle('counter:linkBarcode', z.object({ sku: id, barcode: z.string().min(1).max(32) }).strict(), input => session.linkBarcode(input));

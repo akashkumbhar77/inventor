@@ -95,7 +95,7 @@ export function Counters({ onError }: { onError: (error: Error) => void }) {
                   <td>
                     {!counter.revoked && (confirming === counter.deviceId ? (
                       <span className="confirm">
-                        Stop this counter syncing? This cannot be undone yet.
+                        Stop this counter syncing? To use it again, give it a new connection code: it comes back as a new counter.
                         <button type="button" className="danger" onClick={() => void revoke(counter.deviceId)}>Revoke</button>
                         <button type="button" onClick={() => setConfirming(null)}>Cancel</button>
                       </span>

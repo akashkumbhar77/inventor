@@ -54,5 +54,5 @@ export const counterApi = {
   emailBill: (saleId: string, email: string) => call<void>('emailBill', { saleId, email }),
   syncStatus: () => call<CounterSyncStatus>('syncStatus'),
   syncNow: () => call<void>('syncNow'),
-  connectSync: (server: string, code: string) => call<void>('connectSync', { server, code }),
+  connectSync: (server: string, code: string) => call<{ replaced: boolean; known?: number; remaining?: number; lost?: number }>('connectSync', { server, code }),
 };

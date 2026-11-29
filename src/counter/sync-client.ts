@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { syncDeviceId } from './provision.js';
 import { editProduct } from './stock.js';
 
 export interface SyncTarget {
@@ -238,7 +239,7 @@ function applyProductCommand(database: DatabaseSync, command: z.infer<typeof pro
     const operationId = randomUUID();
     const createdAt = new Date(now).toISOString();
     database.prepare("INSERT INTO outbox (id, sequence, type, payload, created_at) VALUES (?, ?, 'command.rejected', ?, ?)").run(operationId, sequence, JSON.stringify({
-      operationId, type: 'command.rejected', schemaVersion: 1, deviceId: String(device.id), branchId: String(device.branch_id), sequence,
+      operationId, type: 'command.rejected', schemaVersion: 1, deviceId: syncDeviceId(database), branchId: String(device.branch_id), sequence,
       userId: `owner-app:${command.ownerId}`, createdAt, commandId: command.commandId, reason,
     }), createdAt);
     database.prepare('UPDATE devices SET last_sequence = ? WHERE id = ?').run(sequence, String(device.id));
@@ -248,4 +249,21 @@ function applyProductCommand(database: DatabaseSync, command: z.infer<typeof pro
     database.exec('ROLLBACK');
     throw error;
   }
+}
+
+/** The server's view of this device (its last accepted change number), with the same error types as a push. */
+export async function fetchDeviceState(target: SyncTarget, send: typeof fetch = fetch): Promise<{ lastSequence: number; paused: boolean }> {
+  const requestId = randomUUID();
+  let response: Response;
+  try {
+    response = await send(new URL('/sync/v1/device', target.url), {
+      headers: { 'x-device-id': target.deviceId, authorization: `Bearer ${target.secret}`, 'x-request-id': requestId }, signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error) {
+    throw new SyncNetworkError(requestId, error);
+  }
+  const body = await response.json().catch(() => undefined) as { lastSequence?: unknown; paused?: unknown; code?: string } | undefined;
+  if (!response.ok) throw new SyncHttpError(response.status, body?.code, requestId);
+  if (typeof body?.lastSequence !== 'number') throw new SyncHttpError(response.status, 'UNEXPECTED_RESPONSE', requestId);
+  return { lastSequence: body.lastSequence, paused: body.paused === true };
 }

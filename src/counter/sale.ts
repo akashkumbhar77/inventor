@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { financialYear, gstLine, invoiceNumber } from '../domain/gst.js';
 import { looksLikeImei } from '../domain/barcode.js';
 import { can, type Actor } from '../domain/permissions.js';
+import { syncDeviceId } from './provision.js';
 import { takeUnits } from './serials.js';
 import { moveSpecific, removeStock } from './valuation.js';
 
@@ -178,7 +179,7 @@ export function completeSale(database: DatabaseSync, actor: Actor, request: Sale
     database.prepare("INSERT INTO audit_events (id, user_id, action, entity_id, created_at) VALUES (?, ?, 'sale.create', ?, ?)")
       .run(randomUUID(), actor.userId, saleId, createdAt);
     const payload = {
-      operationId, type: 'sale.completed', schemaVersion: 1, deviceId: String(device.id), branchId: request.branchId, sequence,
+      operationId, type: 'sale.completed', schemaVersion: 1, deviceId: syncDeviceId(database), branchId: request.branchId, sequence,
       saleId, invoiceNumber: invoice, checkoutId: request.checkoutId, userId: actor.userId, lines, totalPaise, createdAt,
       testBill: testBill === 1,
       customer: customerId === null ? (customerName === null ? null : { name: customerName }) : { id: customerId, name: customerName, mobile: consentedMobile },

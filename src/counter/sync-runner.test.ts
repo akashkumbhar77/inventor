@@ -195,7 +195,7 @@ describe('background sync runner', () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     const sync = runner(async (url, init) => {
       const response = await fetch(url, init);
-      await gate;
+      if (init?.method === 'POST') await gate; // hold only the push: the app quits while it is in flight
       return response;
     });
 

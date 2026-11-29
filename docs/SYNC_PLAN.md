@@ -276,7 +276,7 @@ Built, on branch `feature/sync-slice-4`. Migration `20261129180000_owner_app` ad
   - sessions use an `HttpOnly`, `SameSite=Strict` cookie, with only the token's hash stored
 - **Route protection:** every `/api/owner` route needs a session unless it is sign-in or setup (default-deny, tested against the real route list). Changes must come from the same origin. Device secrets don't open owner routes, and owner sessions don't open sync routes.
 - **This computer only:** the owner app answers only on this computer, or over HTTPS, until hosting adds TLS (slice 7). Counters on the shop network still sync.
-- **Connecting a counter:** enrolment codes replace `sync:register-device`, which was removed. A code works for 15 minutes, works once (claimed atomically), and is tied to a branch. It also reconnects an existing counter on the same branch: a new key, but the same identity and sequence. A revoked counter can't reconnect yet (D3). After 10 wrong codes from one address, that address waits 15 minutes. The counter's Connect to server form now asks for the server address and the code.
+- **Connecting a counter:** enrolment codes replace `sync:register-device`, which was removed. A code works for 15 minutes, works once (claimed atomically), and is tied to a branch. It also reconnects an existing counter on the same branch: a new key, but the same identity and sequence. A revoked or restored counter reconnects as a replacement (D3, §5.5). After 10 wrong codes from one address, that address waits 15 minutes. The counter's Connect to server form now asks for the server address and the code.
 - **Logging:** sign-in (with the failure reason), sign-out, setup, setup links, code creation, enrolment (with the failure reason), revocations and resolutions are all logged with IDs. Passwords, codes, keys, links, session tokens and the owner's email are never logged, and the logger masks those field names too.
 - **Rehearsal** (`npm run rehearse:sync`) now runs in a throwaway schema with every migration, dropped afterwards. In a real browser the owner sets up sign-in, signs in and makes a connection code. The counter connects with that code in its own screen (a wrong code and a down server are both refused), and the owner later resolves the pause on Sync issues. It passed on 2026-11-29.
 
@@ -327,7 +327,20 @@ Built, on branch `feature/sync-slice-5`. Server migration `20261130090000_staff_
 - **Rehearsal:** the owner links the Branch A cable with a Branch B product (placed directly on the server, standing in for a second counter) in the browser, and nothing is sent to the counters.
 - **Not built:** undoing a merge.
 
-Next in this step: restore as a new device (D3).
+**Restore from backup (D3)**, built on the same branch. There is no server migration; the counter uses its existing `sync_state` table.
+- **Detection:** at each sync round the counter compares the server's last change number for it with its own. If the server is ahead, the counter was restored from a backup. It shows "Restored from a backup – billing is stopped until the owner reconnects this counter", and it refuses bills and stock changes (`restore_detected` in `sync_state`, which survives restarts). A normal reconnect, where nothing was lost, never blocks.
+- **Re-registration:** the owner makes a connection code and the counter connects with it. The server answers that the counter was restored (it holds more changes than the counter reports) or revoked. The counter then registers as a replacement, and the server revokes the old identity and closes its pause in the same transaction.
+- **Reconciliation** (`POST /sync/v1/reconcile`, repeatable until the replacement first pushes):
+  - changes the server already has are marked sent
+  - the remaining changes keep their numbers and are sent under the new identity
+  - invoice series and product numbering jump past the server's highest
+  - changes the old identity sent after the backup are counted by type and raised as `restore_lost_changes`, telling the owner to count stock
+- **Identity:** the counter's local device ID never changes, because bills reference it. The identity it syncs as (`sync_device_id`) does.
+- **Crash safety:** the replacement ID is kept before the server sees it, the server side is repeatable, and the local changes are one transaction. The secret is saved last, so a crash at any point can be retried with a new code.
+- **Tests and rehearsal:** real backups taken with `VACUUM INTO`. The rehearsal restores the laptop from a backup taken before its last sale: billing stops, the owner makes a code in the browser and the counter re-registers. The old counter shows Revoked, the lost sale is raised, the next invoice skips past it, and the stock difference is exactly that sale.
+- **Not closed:** a restored counter that bills offline before reaching the server can still reuse invoice numbers; they're flagged when they sync. A restore tool that insists on checking in online first comes with backups (step 7). Until then a restore is a manual file copy (see [Windows test install](WINDOWS_POC.md)).
+
+Step 5 (staff, D9, D7, D3) is done apart from that step-7 item. Next: owner reports on real data (5b).
 
 ## 6. Guardrails and Blockers That Still Apply
 

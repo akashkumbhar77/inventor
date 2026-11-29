@@ -4,17 +4,17 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TLSSocket } from 'node:tls';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import {
-  BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, HttpException, Param, Post, Query, Req, Res, ServiceUnavailableException,
+  BadRequestException, Body, ConflictException, Controller, Delete, Get, Headers, HttpCode, HttpException, Param, Post, Query, Req, Res, ServiceUnavailableException,
   UnauthorizedException, type LoggerService,
 } from '@nestjs/common';
 import { z } from 'zod';
 import {
   authenticateOwner, BRANCHES, completeSetup, createEnrolmentCode, enrolDevice, EnrolmentError, listCounters, OWNER_LIMITS, OwnerAuthError, OwnerInputError,
-  revokeCounter, signIn, signOut, startSetup, type OwnerView,
+  reconcileReplacement, revokeCounter, signIn, signOut, startSetup, type OwnerView,
 } from './owner.js';
 import { createProductCommand, decideMerge, listMergeSuggestions, listProducts, productChangesSchema } from './products.js';
 import { createStaff, listStaff, STAFF_ROLES, updateStaff } from './staff.js';
-import { listOpenIssues, resolveIssue, type SyncDatabase } from './sync.js';
+import { authenticateDevice, DeviceAuthError, listOpenIssues, resolveIssue, type SyncDatabase } from './sync.js';
 
 export type OwnerRequest = IncomingMessage & { requestId: string; owner?: OwnerView };
 const COOKIE = 'stockroom_owner';
@@ -96,7 +96,17 @@ const setupStartSchema = z.strictObject({ setupToken: z.string().min(20).max(100
 const setupCompleteSchema = z.strictObject({ setupToken: z.string().min(20).max(100), password: z.string().max(200), totpCode: z.string().max(10) });
 const enrolmentCodeSchema = z.strictObject({ branchId: z.enum(BRANCHES) });
 const resolveSchema = z.strictObject({ reason: z.string().trim().min(3).max(500) });
-const enrolSchema = z.strictObject({ deviceId: z.string().min(1).max(100), branchId: z.string().min(1).max(100).optional(), enrolmentCode: z.string().min(4).max(20), appVersion: z.string().max(40) });
+const enrolSchema = z.strictObject({
+  deviceId: z.string().min(1).max(100), branchId: z.string().min(1).max(100).optional(), enrolmentCode: z.string().min(4).max(20), appVersion: z.string().max(40),
+  /** The counter's own last change number, so a restored counter (behind the server) is recognised (D3). */
+  localLastSequence: z.number().int().min(0).optional(),
+  /** Set when re-registering as a replacement for this (restored or revoked) device. */
+  replaces: z.string().min(1).max(100).optional(),
+});
+const reconcileSchema = z.strictObject({
+  replaces: z.string().min(1).max(100), lastSequence: z.number().int().min(0), lastAcknowledged: z.number().int().min(0),
+  pending: z.array(z.strictObject({ operationId: z.string().min(1).max(100), sequence: z.number().int().positive() })).max(100_000),
+});
 const pin = z.string().regex(/^\d{6}$/);
 const staffCreateSchema = z.strictObject({ name: z.string().max(60), role: z.enum(STAFF_ROLES), branchIds: z.array(z.enum(BRANCHES)).min(1).max(2), pin });
 const staffUpdateSchema = z.strictObject({ name: z.string().max(60).optional(), role: z.enum(STAFF_ROLES).optional(), branchIds: z.array(z.enum(BRANCHES)).min(1).max(2).optional(), active: z.boolean().optional(), pin: pin.optional() });
@@ -323,9 +333,11 @@ export function ownerControllers(options: { db: SyncDatabase; logger: LoggerServ
       }
       const input = parse(enrolSchema, body, request.requestId);
       try {
-        const result = await enrolDevice(db, { deviceId: input.deviceId, branchId: input.branchId, code: input.enrolmentCode, appVersion: input.appVersion, now: now() });
+        const result = await enrolDevice(db, {
+          deviceId: input.deviceId, branchId: input.branchId, code: input.enrolmentCode, appVersion: input.appVersion, now: now(), localLastSequence: input.localLastSequence, replaces: input.replaces,
+        });
         failures.delete(address);
-        logger.log('enrolment.completed', { requestId: request.requestId, deviceId: input.deviceId, branchId: result.branchId, appVersion: input.appVersion, rekeyed: result.rekeyed });
+        logger.log('enrolment.completed', { requestId: request.requestId, deviceId: input.deviceId, branchId: result.branchId, appVersion: input.appVersion, rekeyed: result.rekeyed, replaced: result.replaced });
         return { secret: result.secret, branchId: result.branchId };
       } catch (error) {
         if (!(error instanceof EnrolmentError)) throw error;
@@ -334,10 +346,42 @@ export function ownerControllers(options: { db: SyncDatabase; logger: LoggerServ
           failures.set(address, { count: (current && current.until > Date.now() ? current.count : 0) + 1, until: Date.now() + 15 * 60_000 });
         }
         logger.warn('enrolment.failed', { requestId: request.requestId, deviceId: input.deviceId, branchId: input.branchId, reason: error.reason, remoteAddress: address });
-        throw new HttpException({ code: `ENROL_${error.reason.toUpperCase()}`, message: error.message, requestId: request.requestId }, error.reason === 'revoked' ? 409 : 400);
+        throw new HttpException({ code: `ENROL_${error.reason.toUpperCase()}`, message: error.message, requestId: request.requestId }, ['revoked', 'restored'].includes(error.reason) ? 409 : 400);
       }
     }
   }
 
-  return [OwnerController, EnrolController];
+  @Controller('sync/v1')
+  class ReconcileController {
+    /** D3: a replacement counter lines up with the server before it sends anything. Authenticated as the replacement. */
+    @Post('reconcile')
+    @HttpCode(200)
+    async reconcile(@Req() request: OwnerRequest, @Headers('x-device-id') deviceId: string | undefined, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+      const secret = /^Bearer (\S+)$/.exec(authorization ?? '')?.[1];
+      if (!deviceId || !secret) throw new UnauthorizedException({ code: 'DEVICE_UNAUTHENTICATED', requestId: request.requestId });
+      try {
+        await authenticateDevice(db, deviceId, secret);
+      } catch (error) {
+        if (error instanceof DeviceAuthError) {
+          logger.warn('sync.auth_refused', { requestId: request.requestId, deviceId, reason: error.message });
+          throw new UnauthorizedException({ code: 'DEVICE_UNAUTHENTICATED', requestId: request.requestId });
+        }
+        throw error;
+      }
+      const input = parse(reconcileSchema, body, request.requestId);
+      try {
+        const result = await reconcileReplacement(db, { deviceId, ...input, now: now() });
+        logger.warn('sync.reconciled', {
+          requestId: request.requestId, deviceId, replaces: input.replaces, known: result.known.length, remaining: input.pending.length - result.known.length, startAfter: result.startAfter, lost: result.lost,
+        });
+        return result;
+      } catch (error) {
+        if (!(error instanceof EnrolmentError)) throw error;
+        logger.warn('sync.reconcile_refused', { requestId: request.requestId, deviceId, replaces: input.replaces, reason: error.reason });
+        throw new HttpException({ code: `RECONCILE_${error.reason.toUpperCase()}`, message: error.message, requestId: request.requestId }, 409);
+      }
+    }
+  }
+
+  return [OwnerController, EnrolController, ReconcileController];
 }

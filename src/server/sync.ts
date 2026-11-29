@@ -140,7 +140,9 @@ async function applyOperation(tx: SqlRunner, deviceId: string, operation: Operat
   if (head.data.deviceId !== deviceId || head.data.branchId !== device.branch_id) throw new IntegrityError('wrong_device_or_branch', 'Operation names another device or a branch this device does not own');
   const expected = device.last_sequence + 1;
   if (head.data.sequence !== expected) {
-    throw new IntegrityError(head.data.sequence < expected ? 'sequence_reused' : 'sequence_gap', `Expected sequence ${expected}, received ${head.data.sequence}`);
+    throw head.data.sequence < expected
+      ? new IntegrityError('sequence_reused', `Expected sequence ${expected}, received ${head.data.sequence}. If this counter was restored from a backup, make a connection code in the owner app and enter it on the counter (Connect to server): it is registered again as a replacement and this pause is resolved.`)
+      : new IntegrityError('sequence_gap', `Expected sequence ${expected}, received ${head.data.sequence}`);
   }
   if (!isSupportedType(head.data.type) || head.data.schemaVersion !== 1) throw new IntegrityError('unsupported_operation', `${head.data.type} v${head.data.schemaVersion} is not accepted by this server`);
   const type = head.data.type;

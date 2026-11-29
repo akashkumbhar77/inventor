@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { describeError, type CounterLog } from './log.js';
-import { pullChanges, pushOutbox, SyncHttpError, SyncNetworkError, type SyncTarget } from './sync-client.js';
+import { isRestoreBlocked, markRestoreDetected } from './restore.js';
+import { fetchDeviceState, pullChanges, pushOutbox, SyncHttpError, SyncNetworkError, type SyncTarget } from './sync-client.js';
 
 /** What the status strip shows. `syncing` is transient; the others are where a round ends. */
-export type SyncState = 'not_connected' | 'syncing' | 'synced' | 'offline' | 'paused' | 'refused' | 'error';
+export type SyncState = 'not_connected' | 'syncing' | 'synced' | 'offline' | 'paused' | 'refused' | 'error' | 'restored';
 export interface SyncStatus {
   state: SyncState;
   /** Unacknowledged outbox entries: bills and stock changes not yet on the server. */
@@ -85,6 +86,18 @@ export function createSyncRunner(options: {
     lastAttemptAt = new Date(now()).toISOString();
     const started = now();
     try {
+      // D3: if the server holds more of this counter's changes than the counter does, it was restored from a backup.
+      // Pushing would reuse change and invoice numbers, so stop here until the owner re-registers it.
+      const remote = await fetchDeviceState(target, options.fetch);
+      if (stopped) return;
+      const local = Number(database.prepare('SELECT last_sequence FROM devices').get()?.last_sequence ?? 0);
+      if (remote.lastSequence > local || isRestoreBlocked(database)) {
+        markRestoreDetected(database);
+        failures = 0;
+        settle('restored', { serverLastSequence: remote.lastSequence, localLastSequence: local });
+        later(SLOW_RETRY_MS);
+        return;
+      }
       const summary = await pushOutbox(database, target, { fetch: options.fetch, now });
       if (stopped) return;
       failures = 0;
@@ -150,7 +163,15 @@ export function createSyncRunner(options: {
   }
 
   return {
-    status: (): SyncStatus => ({ state, pending: countPending(), lastSyncedAt, lastAttemptAt, requestId }),
+    status: (): SyncStatus => {
+      let restored = false;
+      try {
+        restored = isRestoreBlocked(database);
+      } catch {
+        // Database closed during shutdown.
+      }
+      return { state: restored ? 'restored' : state, pending: countPending(), lastSyncedAt, lastAttemptAt, requestId };
+    },
     /** Start, or try again now (after a sale, a new connection, or the Sync now button). */
     nudge: (): void => void trigger(),
     async syncNow(): Promise<void> {

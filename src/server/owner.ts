@@ -151,8 +151,18 @@ export class EnrolmentError extends Error {
 }
 
 /** A counter trades an enrolment code for its device secret. The code is claimed atomically, so it works exactly once. */
-/** `branchId` is omitted by a new counter (connect-first): the code decides its branch. */
-export async function enrolDevice(db: SyncDatabase, input: { deviceId: string; branchId?: string; code: string; appVersion: string; now: Date }): Promise<{ secret: string; rekeyed: boolean; branchId: string }> {
+/**
+ * A counter trades the owner's one-time code for its device secret. The code is claimed atomically, so it works exactly once.
+ * - New counter (connect-first): omits `branchId`; the code decides its branch.
+ * - Existing counter: a new secret for the same identity (e.g. its stored key became unreadable), unless the server holds
+ *   more of its changes than it does (`localLastSequence` behind), which means it was restored from a backup (D3), or the
+ *   owner revoked it. Then the counter must re-register as a replacement.
+ * - Replacement (`replaces`): a new identity on the same branch; the old one is revoked in the same transaction.
+ * A refused attempt rolls back, so the code can still be used for the replacement.
+ */
+export async function enrolDevice(db: SyncDatabase, input: {
+  deviceId: string; branchId?: string; code: string; appVersion: string; now: Date; localLastSequence?: number; replaces?: string;
+}): Promise<{ secret: string; rekeyed: boolean; branchId: string; replaced: string | null }> {
   return db.transaction(async tx => {
     const [code] = (await tx.query<{ branch_id: string }>(`UPDATE enrolment_code SET used_at = $2, used_by_device = $3
       WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2 RETURNING branch_id`, [sha256(normaliseCode(input.code)), input.now, input.deviceId])).rows;
@@ -160,17 +170,84 @@ export async function enrolDevice(db: SyncDatabase, input: { deviceId: string; b
     if (input.branchId !== undefined && code.branch_id !== input.branchId) throw new EnrolmentError('wrong_branch', `This code is for ${code.branch_id}, but this counter is ${input.branchId}.`);
     const branchId = code.branch_id;
     const secret = token();
-    const [existing] = (await tx.query<{ branch_id: string; revoked_at: Date | null }>('SELECT branch_id, revoked_at FROM device WHERE id = $1 FOR UPDATE', [input.deviceId])).rows;
+    if (input.replaces !== undefined) {
+      const [old] = (await tx.query<{ branch_id: string }>('SELECT branch_id FROM device WHERE id = $1 FOR UPDATE', [input.replaces])).rows;
+      if (!old || old.branch_id !== branchId) throw new EnrolmentError('wrong_branch', 'The counter being replaced is not on this branch.');
+      await tx.query('UPDATE device SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL', [input.replaces, input.now]);
+      // The old identity's pause was the symptom of the restore; the replacement deals with it.
+      await tx.query(`UPDATE sync_issue SET status = 'resolved', resolved_at = $2, resolved_by = 'Replacement after restore', resolution = $3
+        WHERE device_id = $1 AND status = 'open' AND kind = 'integrity'`, [input.replaces, input.now, `Counter re-registered as ${input.deviceId} after being restored from a backup`]);
+    }
+    const [existing] = (await tx.query<{ branch_id: string; revoked_at: Date | null; last_sequence: number }>('SELECT branch_id, revoked_at, last_sequence FROM device WHERE id = $1 FOR UPDATE', [input.deviceId])).rows;
     if (!existing) {
       await tx.query('INSERT INTO device (id, branch_id, secret_hash, app_version, last_seen_at) VALUES ($1, $2, $3, $4, $5)', [input.deviceId, branchId, hashDeviceSecret(secret), input.appVersion, input.now]);
-      return { secret, rekeyed: false, branchId };
+      return { secret, rekeyed: false, branchId, replaced: input.replaces ?? null };
     }
-    // shortcut: a revoked counter stays out until restore-as-new-device (D3) is built in the download slice.
-    if (existing.revoked_at !== null) throw new EnrolmentError('revoked', 'This counter was revoked in the owner app and cannot reconnect yet.');
+    if (existing.revoked_at !== null) throw new EnrolmentError('revoked', 'This counter was revoked in the owner app. It will be registered again as a replacement.');
     if (existing.branch_id !== branchId) throw new EnrolmentError('wrong_branch', `This counter is registered to ${existing.branch_id}.`);
-    // Reconnecting an existing counter (unreadable stored key, new Windows account): new secret, same identity and sequence.
+    if (input.replaces === undefined && input.localLastSequence !== undefined && existing.last_sequence > input.localLastSequence) {
+      throw new EnrolmentError('restored', 'This counter has fewer changes than the server already received from it, so it was restored from a backup. It will be registered again as a replacement.');
+    }
+    // Reconnecting an existing counter (unreadable stored key, new Windows account), or retrying a replacement: new secret, same identity and sequence.
     await tx.query('UPDATE device SET secret_hash = $2, app_version = $3, last_seen_at = $4 WHERE id = $1', [input.deviceId, hashDeviceSecret(secret), input.appVersion, input.now]);
-    return { secret, rekeyed: true, branchId };
+    return { secret, rekeyed: true, branchId, replaced: input.replaces ?? null };
+  });
+}
+
+/** What a replacement counter needs to carry on safely after a restore (D3). */
+export interface Reconciliation {
+  /** Pending changes the server already has from the old identity: the counter marks them sent. */
+  known: string[];
+  /** The replacement's server cursor: its remaining changes continue from here with their existing numbers. */
+  startAfter: number;
+  /** Highest invoice number per series ("A/2026-27") and product number per prefix ("A") the server holds for the branch. */
+  invoiceFloors: Record<string, number>;
+  skuFloors: Record<string, number>;
+  /** Changes the old identity sent after the backup, which the restored counter no longer has. */
+  lost: Record<string, number>;
+}
+
+/**
+ * Lines a replacement counter up with what the server holds. Repeatable while the replacement has pushed nothing, so
+ * a counter that crashed mid-way can retry. Lost changes are raised as an issue, never dropped silently (D1).
+ */
+export async function reconcileReplacement(db: SyncDatabase, input: {
+  deviceId: string; replaces: string; lastSequence: number; lastAcknowledged: number; pending: { operationId: string; sequence: number }[]; now: Date;
+}): Promise<Reconciliation> {
+  return db.transaction(async tx => {
+    const [device] = (await tx.query<{ branch_id: string }>('SELECT branch_id FROM device WHERE id = $1 FOR UPDATE', [input.deviceId])).rows;
+    const [old] = (await tx.query<{ branch_id: string; revoked_at: Date | null }>('SELECT branch_id, revoked_at FROM device WHERE id = $1', [input.replaces])).rows;
+    if (!device || !old || old.branch_id !== device.branch_id || old.revoked_at === null) throw new EnrolmentError('not_replaceable', 'The old counter is not a revoked counter on this branch.');
+    if ((await tx.query('SELECT 1 FROM sync_operation WHERE device_id = $1 LIMIT 1', [input.deviceId])).rows.length > 0) {
+      throw new EnrolmentError('already_started', 'This replacement has already sent changes; reconciliation is finished.');
+    }
+    const pending = [...input.pending].sort((a, b) => a.sequence - b.sequence);
+    const knownRows = (await tx.query<{ operation_id: string }>('SELECT operation_id FROM sync_operation WHERE device_id = $1 AND operation_id = ANY($2::text[])',
+      [input.replaces, pending.map(item => item.operationId)])).rows;
+    const known = new Set(knownRows.map(row => row.operation_id));
+    // The server applied the old identity's changes in order, so what it knows must be the start of the pending list.
+    const firstUnknown = pending.findIndex(item => !known.has(item.operationId));
+    if (firstUnknown !== -1 && pending.slice(firstUnknown).some(item => known.has(item.operationId))) {
+      throw new EnrolmentError('not_a_prefix', 'The counter\'s unsent changes do not line up with the server. Contact support before billing.');
+    }
+    const startAfter = firstUnknown === -1 ? input.lastSequence : pending[firstUnknown]!.sequence - 1;
+    await tx.query('UPDATE device SET last_sequence = $2 WHERE id = $1', [input.deviceId, startAfter]);
+
+    const lostRows = (await tx.query<{ type: string; n: number }>(`SELECT type, COUNT(*)::int AS n FROM sync_operation
+      WHERE device_id = $1 AND sequence > $2 AND NOT (operation_id = ANY($3::text[])) GROUP BY type ORDER BY type`, [input.replaces, input.lastAcknowledged, [...known]])).rows;
+    const lost = Object.fromEntries(lostRows.map(row => [row.type, row.n]));
+    if (lostRows.length > 0) {
+      const detail = `Counter ${input.replaces} was restored from a backup and replaced by ${input.deviceId}. These changes reached the server but are not on the restored counter: ${lostRows.map(row => `${row.n} × ${row.type}`).join(', ')}. Count the stock on that counter and correct it.`;
+      await tx.query(`INSERT INTO sync_issue (device_id, operation_id, sequence, kind, cause, detail, payload, created_at)
+        SELECT $1, $2, NULL, 'anomaly', 'restore_lost_changes', $3, $4, $5
+        WHERE NOT EXISTS (SELECT 1 FROM sync_issue WHERE device_id = $1 AND cause = 'restore_lost_changes' AND operation_id = $2)`,
+      [input.replaces, `restore:${input.deviceId}`, detail, JSON.stringify({ lost, replacement: input.deviceId }), input.now]);
+    }
+    const invoiceFloors = Object.fromEntries((await tx.query<{ series: string; n: number }>(`SELECT regexp_replace(invoice_number, '/[0-9]+$', '') AS series,
+      MAX((regexp_match(invoice_number, '/([0-9]+)$'))[1]::int) AS n FROM sale WHERE branch_id = $1 AND invoice_number ~ '/[0-9]+$' GROUP BY 1`, [device.branch_id])).rows.map(row => [row.series, row.n]));
+    const skuFloors = Object.fromEntries((await tx.query<{ prefix: string; n: number }>(`SELECT split_part(sku, '-', 1) AS prefix, MAX(split_part(sku, '-', 2)::int) AS n
+      FROM product WHERE branch_id = $1 AND sku ~ '^[A-Z0-9]{1,2}-[0-9]+$' GROUP BY 1`, [device.branch_id])).rows.map(row => [row.prefix, row.n]));
+    return { known: [...known], startAfter, invoiceFloors, skuFloors, lost };
   });
 }
 
