@@ -39,7 +39,7 @@ const audit = (database: DatabaseSync, userId: string, action: string, now: numb
 
 /** Offline PIN sign-in against the cached user. Failed attempts are committed even though the call rejects. */
 export async function signIn(database: DatabaseSync, userId: string, pin: string, now: number): Promise<Actor> {
-  const device = database.prepare('SELECT last_seen_at FROM devices').get();
+  const device = database.prepare('SELECT last_seen_at, test_mode FROM devices').get();
   if (!device) throw new Error('Counter is not provisioned');
   if (now < Number(device.last_seen_at)) throw new Error('Counter clock is behind its last recorded time; correct the clock and sign in online');
 
@@ -49,13 +49,13 @@ export async function signIn(database: DatabaseSync, userId: string, pin: string
   if (now < lockedUntil) throw new Error(`Too many wrong PINs. Try again in ${Math.ceil((lockedUntil - now) / 60_000)} min`);
 
   // Checked before the PIN so an expired session reveals nothing about whether the PIN was right.
-  const actor: Actor = { userId, grants: JSON.parse(String(user.grants)) as BranchGrant[], authenticatedAt: Number(user.online_verified_at) };
+  const actor: Actor = { userId, grants: JSON.parse(String(user.grants)) as BranchGrant[], authenticatedAt: Number(user.online_verified_at), testMode: Number(device.test_mode) === 1 };
   if (!isSessionValid(actor, now)) throw new Error('Offline sign-in has expired; connect to the internet and sign in online');
 
   if (!(await verifyPin(pin, String(user.pin_hash)))) {
     // Atomic increment so overlapping attempts cannot share a stale count. Advancing last_seen_at means a clock moved
     // forward to skip a lockout cannot be moved back without tripping the clock check.
-    // shortcut: a forward-moving clock still allows ~1,440 guesses per 24-hour window; at-rest PIN protection is the real fix.
+    // shortcut: a forward-moving clock still allows ~1,440 guesses per 24-hour window, unbounded in test mode (no expiry); at-rest PIN protection is the real fix.
     const result = database.prepare(`
       UPDATE users SET
         failed_attempts = CASE WHEN failed_attempts + 1 >= ? THEN 0 ELSE failed_attempts + 1 END,

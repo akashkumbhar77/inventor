@@ -53,9 +53,12 @@ try {
   assert.equal(page.url(), 'stockroom://app/counter.html');
   assert.equal(await page.evaluate(() => 'require' in window), false);
   assert.deepEqual(await page.evaluate(() => Object.keys(window.counter ?? {}).sort()),
-    ['addProduct', 'adjustStock', 'catalog', 'completeSale', 'editProduct', 'emailBill', 'findPhone', 'invoice', 'linkBarcode', 'openWhatsApp', 'receiveStock', 'recentBills', 'shop', 'signIn', 'signOut', 'stockValue', 'users']);
+    ['addProduct', 'adjustStock', 'catalog', 'completeSale', 'editProduct', 'emailBill', 'findPhone', 'invoice', 'linkBarcode', 'openWhatsApp', 'receiveStock', 'recentBills', 'setup', 'shop', 'signIn', 'signOut', 'stockValue', 'users']);
   assert.equal(await page.getByText('TEST MODE – bills are not valid').count(), 1);
 
+  // A set-up counter refuses setup again, so its branch and invoice series can never be reassigned.
+  assert.deepEqual(await page.evaluate(() => window.counter!.setup({ branchCode: 'B', ownerName: 'Intruder', pin: '111111' })),
+    { ok: false, error: 'This counter is already set up' });
   // The bridge rejects extra fields such as a price, and refuses to sell before sign-in.
   assert.deepEqual(await page.evaluate(() => window.counter!.completeSale({ checkoutId: 'x', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, pricePaise: 1 }], payment: { method: 'upi' } })),
     { ok: false, error: 'Invalid request' });
@@ -272,6 +275,29 @@ try {
   assert.deepEqual(sequences, sequences.map((_, index) => index + 1), 'sync sequence has no gaps');
   assert.deepEqual({ ...phones }, { stock: 3, units: 3 }, 'phone stock equals phones in stock');
   assert.deepEqual({ ...phoneValue }, { value: 3 * 1050000, own: 3 * 1050000 }, 'phone stock value equals the phones\' own costs');
+
+  // First run on a fresh laptop: an empty profile shows setup, and the new owner can bill on branch B's series.
+  const freshProfile = mkdtempSync(join(tmpdir(), 'stockroom-setup-'));
+  try {
+    application = await electron.launch({ args: ['.', '--counter'], env: { ...process.env, STOCKROOM_PROFILE_DIR: freshProfile, STOCKROOM_SHOP_PROFILE: shopFile } });
+    const first = await application.firstWindow();
+    const setup = first.getByRole('form', { name: 'Set up this counter' });
+    await setup.getByRole('button', { name: 'Branch B (bills B/…)' }).click();
+    await setup.getByRole('textbox', { name: 'Owner\'s name' }).fill('Demo Owner B');
+    await setup.getByLabel('Owner\'s 6-digit PIN').fill('482913');
+    await setup.getByLabel('PIN again').fill('482913');
+    await setup.getByRole('button', { name: 'Set up counter' }).click();
+    await first.getByRole('button', { name: 'Demo Owner B' }).click();
+    await first.keyboard.type('482913', { delay: 60 });
+    await first.getByRole('button', { name: 'Stock' }).waitFor();
+    await application.close();
+    const fresh = new DatabaseSync(join(freshProfile, 'counter.db'), { readOnly: true });
+    const device = fresh.prepare('SELECT branch_id, branch_code, test_mode FROM devices').all();
+    fresh.close();
+    assert.deepEqual(device.map(row => ({ ...row })), [{ branch_id: 'branch-b', branch_code: 'B', test_mode: 1 }]);
+  } finally {
+    rmSync(freshProfile, { recursive: true, force: true });
+  }
   console.log(`Counter smoke test passed (${expectedInvoice})`);
 } finally {
   await application.close().catch(() => undefined);

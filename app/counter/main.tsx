@@ -2,21 +2,23 @@ import '@fontsource/inter/400.css';
 import '@fontsource/inter/600.css';
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { counterApi, type Capabilities, type ShopProfile } from './api.js';
+import { counterApi, type Capabilities, type CounterShop } from './api.js';
 import { Billing } from './Billing.js';
+import { Setup } from './Setup.js';
 import { SignIn } from './SignIn.js';
 import { StockScreen } from './StockScreen.js';
 import './counter.css';
 
 function CounterApp() {
-  const [shop, setShop] = useState<(ShopProfile & { testMode: boolean; emailEnabled: boolean }) | null>(null);
+  const [shop, setShop] = useState<CounterShop | null>(null);
   const [user, setUser] = useState<({ id: string; name: string } & Capabilities) | null>(null);
   const [tab, setTab] = useState<'billing' | 'stock'>('billing');
   const [error, setError] = useState('');
 
-  useEffect(() => {
+  const loadShop = useCallback(() => {
     counterApi.shop().then(setShop, (e: Error) => setError(e.message));
   }, []);
+  useEffect(loadShop, [loadShop]);
   const onSignedIn = useCallback((signedIn: { id: string; name: string } & Capabilities) => {
     setUser(signedIn);
     // A manager cannot sell, so they start (and stay) on Stock.
@@ -44,7 +46,7 @@ function CounterApp() {
           </span>
         )}
       </header>
-      {!user ? <SignIn onSignedIn={onSignedIn} /> : (
+      {!shop.provisioned ? <Setup onDone={loadShop} /> : !user ? <SignIn onSignedIn={onSignedIn} /> : (
         <>
           {/* Billing stays mounted while the owner uses Stock, so a bill in progress is not lost. */}
           {user.canSell && <div hidden={tab !== 'billing'}><Billing shop={shop} emailEnabled={shop.emailEnabled} canManageStock={user.canManageStock} active={tab === 'billing'} /></div>}

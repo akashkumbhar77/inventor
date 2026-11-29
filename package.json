@@ -1,5 +1,6 @@
 {
   "name": "stockroom-offline-spike",
+  "productName": "Stockroom Counter",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -13,6 +14,8 @@
     "build:desktop": "tsc -p tsconfig.desktop.json",
     "desktop": "npm run build && npm run build:desktop && electron .",
     "counter:dev": "npm run build && npm run build:desktop && tsx src/counter/dev-seed.ts .counter-dev && STOCKROOM_PROFILE_DIR=.counter-dev electron . --counter",
+    "dist:win": "npm run build && npm run build:desktop && electron-builder --win",
+    "dist:dir": "npm run build && npm run build:desktop && electron-builder --dir",
     "test:desktop": "npm run build && npm run build:desktop && node src/desktop/smoke.ts",
     "test:counter": "npm run build && npm run build:desktop && tsx src/desktop/counter-smoke.ts",
     "test:demo-ui": "npm run build && npm run build:desktop && tsx src/demo/ui-smoke.ts",
@@ -30,6 +33,7 @@
     "@vitest/coverage-v8": "^5.1.1",
     "concurrently": "^10.0.7",
     "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
     "eslint": "^10.15.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "playwright": "^1.65.1",
@@ -54,5 +58,43 @@
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "zod": "^4.6.7"
+  },
+  "build": {
+    "appId": "com.stockroom.counter",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "package.json",
+      "desktop-dist/**",
+      "app/dist/**",
+      "config/shop-profile.json",
+      "!**/node_modules/{@nestjs,@anthropic-ai,@fontsource,react,react-dom,lucide-react,rxjs,reflect-metadata}/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Stockroom-Counter-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "target": "dir",
+      "identity": null
+    },
+    "toolsets": {
+      "nsis": "1.2.1"
+    }
   }
 }

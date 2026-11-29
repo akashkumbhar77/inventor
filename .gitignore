@@ -5,3 +5,4 @@ desktop-dist/
 .env
 .counter-dev/
 graphify-out/
+release/

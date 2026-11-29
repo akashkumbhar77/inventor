@@ -51,7 +51,7 @@ describe('counter PIN sign-in', () => {
     const database = provisioned();
     expect(listSignInUsers(database)).toEqual([{ id: 'user-cashier-a', name: 'Demo Cashier' }]);
     const actor = await signIn(database, 'user-cashier-a', PIN, NOW);
-    expect(actor).toEqual({ userId: 'user-cashier-a', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 });
+    expect(actor).toEqual({ userId: 'user-cashier-a', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000, testMode: true });
   });
 
   it('locks after repeated wrong PINs, persists failures, skips PIN checks while locked, then unlocks', async () => {
@@ -72,8 +72,15 @@ describe('counter PIN sign-in', () => {
     expect(database.prepare('SELECT failed_attempts, locked_until FROM users').get()).toEqual({ failed_attempts: 0, locked_until: 0 });
   });
 
+  it('has no 24-hour limit while the counter is in test mode', async () => {
+    const database = provisioned({ onlineVerifiedAt: NOW - 30 * OFFLINE_SESSION_MS });
+    await expect(signIn(database, 'user-cashier-a', PIN, NOW)).resolves.toMatchObject({ testMode: true });
+    await expect(signIn(database, 'user-cashier-a', '000000', NOW)).rejects.toThrow('Wrong PIN');
+  });
+
   it('requires online sign-in once the 24-hour offline window has passed', async () => {
     const database = provisioned({ onlineVerifiedAt: NOW - OFFLINE_SESSION_MS });
+    database.exec('UPDATE devices SET test_mode = 0');
     const seenBefore = database.prepare('SELECT last_seen_at FROM devices').get();
     await expect(signIn(database, 'user-cashier-a', PIN, NOW)).rejects.toThrow('sign in online');
     await expect(signIn(database, 'user-cashier-a', '000000', NOW)).rejects.toThrow('sign in online');

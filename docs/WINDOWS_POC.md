@@ -1,0 +1,61 @@
+# Windows Counter Test Install
+
+**Status:** Test build only. Covers rollout steps 1–4 (hardware record, test installer, first-run setup, proof of concept), which fall under [delivery plan](DELIVERY_PLAN.md) Milestone 2 and [technology stack](TECH_STACK.md) §5. It is not a go-live: bills stay marked **TEST BILL – NOT VALID**, there is no sync, backup or at-rest encryption, and the installer is unsigned (a test-only deviation from TECH_STACK §2 "package a signed Windows build").
+
+## 1. Build the installer (developer Mac or PC)
+
+```sh
+npm run dist:win
+```
+
+Output: `release/Stockroom-Counter-Setup-<version>.exe`, one installer for both x64 and ARM64 laptops (Windows picks the right one). It bundles `config/shop-profile.json`, so build from a copy with the correct shop details. Copy the file to each laptop by USB stick or a private shared folder; `release/` is git-ignored. `npm run dist:dir` builds an unpacked app for the current OS for quick local checks.
+
+## 2. Before installing: record each laptop (step 1)
+
+Open **PowerShell** on the laptop and run:
+
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem; $cs = Get-CimInstance Win32_ComputerSystem; $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+"Windows: $($os.Caption) $($os.Version) build $($os.BuildNumber)"
+"CPU: $($cpu.Name) ($env:PROCESSOR_ARCHITECTURE)"
+"RAM GB: {0:N1}" -f ($cs.TotalPhysicalMemory / 1GB)
+"Free disk C: GB: {0:N1}" -f ((Get-PSDrive C).Free / 1GB)
+```
+
+Then check by hand, and copy everything into [business decisions](BUSINESS_DECISIONS.md) §2:
+
+- [ ] **S mode:** Settings → System → Activation. Windows 11 in S mode only runs Store apps, so the installer cannot run. Switching out of S mode is free but one-way.
+- [ ] **Smart App Control:** Windows Security → App & browser control. If it is **On**, it may block this unsigned app with no override. If it blocks the installer, record that (it means a signed build is needed sooner).
+- [ ] Printer model and connection, and that it prints a test page.
+- [ ] Scanner model, connection (USB/Bluetooth/2.4 GHz), keyboard (HID) mode and Enter suffix.
+- [ ] Internet connection type, and UPS present or not.
+
+## 3. Install and set up
+
+1. Double-click the installer. Windows SmartScreen will warn about an unknown publisher: choose **More info → Run anyway**. It installs for the current Windows user without admin rights and adds a Start menu and desktop shortcut.
+2. On first launch the counter shows **Set up this counter**: pick **Branch A** on one laptop and **Branch B** on the other (bills are numbered `A/2026-27/0001` and `B/2026-27/0001`), enter the owner's name and a 6-digit PIN twice. The branch cannot be changed afterwards.
+3. Sign in as the owner. Only the owner exists for now; adding cashier and manager accounts is the next piece of work.
+
+Data lives in `%APPDATA%\Stockroom Counter\counter.db`. Uninstalling keeps it; reinstalling or upgrading picks it up again. To start over on a test laptop, uninstall, delete that folder, and reinstall.
+
+While the counter is in test mode, sign-in does not expire after 24 hours (decided 2026-11-29, see business decisions §7). PINs and the 5-attempt lockout still apply, but without the daily expiry someone with the laptop can keep guessing PINs over many days, so keep test laptops with staff and use a PIN that is not easy to guess.
+
+## 4. Proof-of-concept checks (step 4)
+
+Do these on **both** laptops and write down what you measure. Pass limits are agreed with the owner afterwards (TECH_STACK §5); do not treat these numbers as targets.
+
+| # | Check | Record |
+| --- | --- | --- |
+| 1 | Installer runs (note any SmartScreen / Smart App Control prompt) | Yes/No, prompts seen |
+| 2 | Setup completes; owner signs in | Yes/No |
+| 3 | Cold start: time from double-click to the sign-in screen, after a reboot | Seconds |
+| 4 | Turn Wi-Fi off, restart the app, sign in, add a product with stock, make a bill | Works offline? |
+| 5 | Print the bill on the shop printer | Layout OK? |
+| 6 | Stock → Test scanner: scan 3 different box barcodes; then scan one into a bill | All read? |
+| 7 | Memory: Task Manager → Stockroom Counter (all processes) while billing | MB |
+| 8 | Billing feel: search, add 5 items, take payment | Smooth / laggy |
+| 9 | Restart Windows; open the app; the bill and stock from step 4 are still there | Yes/No |
+| 10 | Upgrade: install the same or newer installer over the top; data still there | Yes/No |
+| 11 | With the app open after a bill, hold the power button to force the laptop off; turn it on and reopen | Data intact? |
+
+Report results back so the hardware table and the proof-of-concept gate can be updated. A failure in rows 1–4 or 9–10 blocks the pilot.

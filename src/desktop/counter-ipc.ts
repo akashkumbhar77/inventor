@@ -6,6 +6,7 @@ import { openCounterDatabase } from '../counter/database.js';
 import { sendBillEmail, type EmailConfig } from '../counter/email.js';
 import type { ShopProfile } from '../counter/invoice.js';
 import { createCounterSession } from '../counter/session.js';
+import { BRANCH_CODES, isProvisioned, provisionCounter } from '../counter/provision.js';
 
 const ORIGIN = 'stockroom://app/';
 const id = z.string().min(1).max(64);
@@ -89,7 +90,9 @@ export function registerCounter(): () => void {
     ? { apiKey: process.env.BREVOAPIKEY, senderEmail: process.env.BREVO_SENDER_EMAIL, senderName: shop.name }
     : null;
 
-  handle('counter:shop', none, () => ({ ...shop, testMode: session.testMode(), emailEnabled: email !== null }));
+  handle('counter:shop', none, () => ({ ...shop, testMode: session.testMode(), emailEnabled: email !== null, provisioned: isProvisioned(database) }));
+  handle('counter:setup', z.object({ branchCode: z.enum(BRANCH_CODES), ownerName: z.string().min(1).max(60), pin: z.string().regex(/^\d{6}$/) }).strict(),
+    input => provisionCounter(database, input, Date.now()));
   handle('counter:users', none, () => session.users());
   handle('counter:signIn', z.object({ userId: id, pin: z.string().regex(/^\d{6}$/) }).strict(), input => session.signIn(input.userId, input.pin));
   handle('counter:signOut', none, () => session.signOut());

@@ -6,6 +6,7 @@ export type { ProductEdit, StockAdjustment };
 
 export type { CatalogItem, InvoiceView, RecentBill, ShopProfile };
 export type SaleInput = Omit<SaleRequest, 'branchId'>;
+export type CounterShop = ShopProfile & { testMode: boolean; emailEnabled: boolean; provisioned: boolean };
 export interface Capabilities {
   canManageStock: boolean;
   canSell: boolean;
@@ -13,7 +14,7 @@ export interface Capabilities {
   canSeeValue: boolean;
 }
 
-type Bridge = Record<'shop' | 'users' | 'signIn' | 'signOut' | 'catalog' | 'completeSale' | 'recentBills' | 'addProduct' | 'linkBarcode' | 'receiveStock' | 'adjustStock' | 'stockValue' | 'findPhone' | 'editProduct' | 'invoice' | 'openWhatsApp' | 'emailBill', (input?: unknown) => Promise<unknown>>;
+type Bridge = Record<'shop' | 'setup' | 'users' | 'signIn' | 'signOut' | 'catalog' | 'completeSale' | 'recentBills' | 'addProduct' | 'linkBarcode' | 'receiveStock' | 'adjustStock' | 'stockValue' | 'findPhone' | 'editProduct' | 'invoice' | 'openWhatsApp' | 'emailBill', (input?: unknown) => Promise<unknown>>;
 type Response<T> = { ok: true; value: T } | { ok: false; error: string };
 
 declare global {
@@ -31,7 +32,8 @@ async function call<T>(name: keyof Bridge, input?: unknown): Promise<T> {
 }
 
 export const counterApi = {
-  shop: () => call<ShopProfile & { testMode: boolean; emailEnabled: boolean }>('shop'),
+  shop: () => call<CounterShop>('shop'),
+  setup: (setup: { branchCode: 'A' | 'B'; ownerName: string; pin: string }) => call<void>('setup', setup),
   users: () => call<{ id: string; name: string }[]>('users'),
   signIn: (userId: string, pin: string) => call<Capabilities & { userId: string }>('signIn', { userId, pin }),
   signOut: () => call<void>('signOut'),

@@ -33,11 +33,13 @@ export interface Actor {
   grants: readonly BranchGrant[];
   /** Epoch milliseconds of the last successful online sign-in. */
   authenticatedAt: number;
+  /** Set at sign-in from the counter's test mode. Decided 2026-11-29: no 24-hour limit while bills are test bills and no central server exists. */
+  testMode?: boolean;
 }
 
 export function isSessionValid(actor: Actor, now: number): boolean {
   // A clock earlier than the sign-in time is treated as tampering or skew and denied.
-  return Number.isFinite(actor.authenticatedAt) && now >= actor.authenticatedAt && now - actor.authenticatedAt < OFFLINE_SESSION_MS;
+  return Number.isFinite(actor.authenticatedAt) && now >= actor.authenticatedAt && (actor.testMode === true || now - actor.authenticatedAt < OFFLINE_SESSION_MS);
 }
 
 export function can(actor: Actor, action: Action, branchId: string, now: number): boolean {

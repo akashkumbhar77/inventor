@@ -42,6 +42,8 @@ describe('permissions', () => {
     expect(can({ ...cashier, grants: [{ branchId: 'branch-a', role: 'manager' }] }, 'sale.create', 'branch-a', NOW)).toBe(false);
     expect(can(cashier, 'sale.create', 'branch-a', cashier.authenticatedAt + OFFLINE_SESSION_MS)).toBe(false);
     expect(can(cashier, 'sale.create', 'branch-a', cashier.authenticatedAt - 1)).toBe(false);
+    expect(can({ ...cashier, testMode: true }, 'sale.create', 'branch-a', cashier.authenticatedAt + 30 * OFFLINE_SESSION_MS)).toBe(true);
+    expect(can({ ...cashier, testMode: true }, 'sale.create', 'branch-a', cashier.authenticatedAt - 1)).toBe(false);
     expect(can({ ...cashier, grants: [{ branchId: 'branch-a', role: 'toString' as never }] }, 'sale.create', 'branch-a', NOW)).toBe(false);
   });
 });
