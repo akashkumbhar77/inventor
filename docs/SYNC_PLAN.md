@@ -15,7 +15,7 @@
 | # | Decision | Recommendation | Needed before |
 | --- | --- | --- | --- |
 | D1 | When the server cannot accept an operation, does that counter's queue stop, or is the operation recorded as rejected and the queue moves on? | **Decided 2026-11-29:** split by cause (see §4.3). Integrity failures **pause** the queue. Business anomalies are **accepted and flagged** for reconciliation. | Slice 1 |
-| D2 | Who is alerted about, and resolves, sync problems? Currently Unknown in business decisions §5. | The owner, in the owner web app, with a daily summary. | Slice 3 |
+| D2 | Who is alerted about, and resolves, sync problems? Currently Unknown in business decisions §5. | The owner, in the owner web app, with a daily summary. Interim (slice 3): server commands `sync:issues` and `sync:resolve`, run by whoever operates the server. | Slice 3 (interim built); final before slice 5 |
 | D3 | After a counter is restored from backup, does it re-enrol as a new device or resume its old identity? | Re-enrol as a **new device** (§4.5). The counter bills only after it has checked in online. | Slice 4 |
 | D4 | Test-mode bills already on the branch laptops: sync them, sync them flagged, or discard them at go-live? | **Decided 2026-11-29:** sync them, **marked as test** (`test_bill`, not a reconciliation flag), and exclude them from reports. Wipe the counters before go-live. | Slice 1 |
 | D5 | Hosting provider and region. AWS Mumbai is a candidate only ([tech stack](TECH_STACK.md) §1). | An India-region managed PostgreSQL with point-in-time recovery. Choose after cost, security and legal review. | Slice 7, and before any real data |
@@ -202,6 +202,52 @@ Known limits:
 - Only `sale.completed` is accepted (slice 3). **Do not connect the branch laptops yet:** any laptop where the owner added a product, linked a barcode, received stock or made a correction has those changes in its queue, and its first sync will pause.
 - A paused counter stays paused until resolution exists (slice 3); the strip tells staff to contact the owner.
 - Testing over the shop network needs the server started with `SYNC_HOST=0.0.0.0`, and the Mac's firewall must allow it.
+
+### 5.3 Slice 3 progress (2026-11-29)
+
+Built, on branch `feature/sync-slice-3`. Migration `20261129120000_sync_slice_3` adds 9 tables and 2 columns on `sync_issue`. **It has not been applied to `stockroom_dev`; it needs review first.**
+
+- **All six counter change types are accepted** (`src/server/apply.ts`): `sale.completed`, `product.created`, `barcode.linked`, `stock.received`, `stock.adjusted` and `product.updated`. A search of the counter code found no other types.
+- **Central records:**
+  - branch-scoped products, with a version row per create or edit
+  - box barcodes, unique per branch (the same box at both branches is allowed until D7 merges)
+  - receipts and corrections
+  - an append-only stock ledger (`inventory_movement`)
+  - a balance projection (`inventory_balance`)
+  - IMEI phones, found by either IMEI
+- **Business anomalies are recorded, never refused (D1).** Each is flagged with its own reconciliation issue and a log line, and the queue keeps moving:
+  - unknown product
+  - stock going below zero
+  - a sale at a price version the server doesn't have
+  - a barcode already used by another product
+  - a duplicate IMEI
+  - a phone not in the expected state
+  - a reused invoice number
+  - a receipt, correction or sale already recorded under another operation (stock is not counted twice)
+
+  Inserts that could collide use `ON CONFLICT`, so an anomaly can never become a database error that blocks the queue.
+- **Balance check (T-03):** `npm run sync:check-balances` rebuilds balances from the ledger and lists any differences. It repairs nothing.
+- **Interim reconciliation:** `npm run sync:issues` lists open issues; `npm run sync:resolve -- <id> --by <name> --reason "<why>"` closes one and records who resolved it, when and why. Resolving an integrity issue resumes that counter, which then resends the held change. Resolving only resumes: there is no "skip this counter change" yet, because the counter acknowledges only applied or flagged, so a skipped change would be resent forever. That needs a new outcome and a counter change.
+- **The rehearsal now covers the owner's whole day**, on its own fictional branch per run:
+  - adds a product with a barcode and opening stock, and an IMEI phone
+  - receives the phone, corrects stock, edits a price, sells (including the phone)
+  - all 9 changes apply with no flags, and the server's stock equals the counter's
+  - `sync:check-balances` agrees
+  - a paused counter is listed by `sync:issues`, resumed by `sync:resolve`, and its held bill syncs
+
+  It passed on 2026-11-29 on a throwaway schema with both migrations.
+
+Known limits:
+- Products created by the development seed (`counter:dev`) were never announced to the server, so their sales are flagged as unknown products. That's correct, but noisy in development.
+- Stock value, the owner's screen for issues, and alerts (D2) are still to come (slice 5).
+- **Connecting the branch laptops** is now possible in principle, since every change type is accepted, but needs:
+  - a new installer (theirs predates step 2, so they have no sync)
+  - the migration applied to a server they can reach
+  - a Windows check of encrypted secret storage
+
+  Their earlier test bills will sync as test bills (D4).
+
+  Their queued changes match what the server expects **only if the laptops were built from commit `94cd06e` or later**; the counter's payload code hasn't changed since. A laptop built from an older commit could pause on its first sync, flagged as `malformed_operation`.
 
 ## 6. Guardrails and Blockers That Still Apply
 

@@ -1,6 +1,8 @@
 // Local end-to-end rehearsal (fictional data only): the real Electron counter, connected through its own screen, syncs in
-// the background to the real sync server on local PostgreSQL through downtime, a crash, an app restart, a lost
-// acknowledgement and a deliberately bad operation.
+// the background to the real sync server on local PostgreSQL. The owner adds products, receives a phone, corrects stock,
+// edits a price and sells; sync survives downtime, a crash, an app restart and a lost acknowledgement; a bad operation
+// pauses the counter and the resolve command resumes it. Ends with the counter's stock equal to the server's.
+// Each run uses its own fictional branch so reruns never collide with earlier runs.
 // Usage: DATABASE_URL=postgresql://localhost:5432/stockroom_dev npm run rehearse:sync
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -20,6 +22,7 @@ if (!databaseUrl || !/stockroom_dev|stockroom_test/.test(databaseUrl)) throw new
 
 const run = randomUUID().slice(0, 8);
 const deviceId = `rehearsal-${run}`;
+const branchId = `rehearsal-branch-${run}`;
 const secret = randomBytes(32).toString('base64url');
 const port = 3100 + Math.floor(Math.random() * 800);
 const connectionCode = `http://127.0.0.1:${port}#${secret}`;
@@ -46,7 +49,18 @@ const onCounterDb = <T>(work: (counter: DatabaseSync) => T): T => {
     counter.close();
   }
 };
-onCounterDb(counter => counter.prepare('UPDATE devices SET id = ?').run(deviceId));
+onCounterDb(counter => {
+  counter.prepare('UPDATE devices SET id = ?, branch_id = ?').run(deviceId, branchId);
+  for (const table of ['inventory', 'serial_units']) counter.prepare(`UPDATE ${table} SET branch_id = ?`).run(branchId);
+  counter.prepare("UPDATE users SET grants = replace(grants, '\"branch-a\"', ?)").run(JSON.stringify(branchId));
+});
+const runCommand = (args: string[]) => new Promise<string>((resolve, reject) => {
+  const child = spawn(process.execPath, ['--import', 'tsx', ...args], { env: { ...process.env, DATABASE_URL: databaseUrl } });
+  let output = '';
+  child.stdout.on('data', chunk => { output += String(chunk); });
+  child.stderr.on('data', chunk => { output += String(chunk); });
+  child.once('exit', code => (code === 0 ? resolve(output) : reject(new Error(`${args.join(' ')} exited ${code}: ${output}`))));
+});
 
 // --- Sync server as a real child process, logging to a file.
 let server: ChildProcess | undefined;
@@ -74,9 +88,11 @@ async function stopServer(signal: 'SIGINT' | 'SIGKILL'): Promise<void> {
 
 // --- The real counter UI, driven like the staff would.
 let application: ElectronApplication | undefined;
+let currentPage: Page | undefined;
 async function openCounter(staff: 'Demo Owner' | 'Demo Cashier'): Promise<Page> {
   application = await electron.launch({ args: ['.', '--counter'], env: { ...process.env, STOCKROOM_PROFILE_DIR: profile, STOCKROOM_SHOP_PROFILE: shopFile } });
   const page = await application.firstWindow();
+  currentPage = page;
   await page.getByRole('heading', { name: 'Who is billing?' }).waitFor();
   await page.getByRole('button', { name: staff }).click();
   await page.keyboard.type(DEV_STAFF.find(member => member.name === staff)!.pin, { delay: 40 });
@@ -101,13 +117,37 @@ async function completeSale(page: Page, method: 'UPI' | 'Cash', cash?: string): 
   return invoice;
 }
 async function sellCable(page: Page): Promise<string> {
-  await page.getByRole('searchbox', { name: 'Search products' }).fill('cable');
-  await page.getByRole('button', { name: 'Add Demo USB-C cable 1 m' }).click();
+  // Only staff with a Stock screen have tabs; a cashier is always on Billing.
+  const billingTab = page.getByRole('button', { name: 'Billing', exact: true });
+  if (await billingTab.count() > 0) await billingTab.click();
+  await page.getByRole('searchbox', { name: 'Search products' }).fill('Rehearsal cable');
+  await page.getByRole('button', { name: 'Add Rehearsal cable' }).click();
   return completeSale(page, 'UPI');
+}
+async function addProduct(page: Page, fields: { name: string; price: string; hsn: string; barcode?: string; opening?: string; imeis?: boolean }): Promise<void> {
+  await page.getByRole('button', { name: 'Stock', exact: true }).click();
+  const form = page.getByRole('form', { name: 'Add product' });
+  await form.getByRole('textbox', { name: 'Product name' }).fill(fields.name);
+  await form.getByRole('textbox', { name: 'Selling price before GST ₹' }).fill(fields.price);
+  await form.getByRole('textbox', { name: 'GST %' }).fill('18');
+  await form.getByRole('textbox', { name: 'HSN code' }).fill(fields.hsn);
+  if (fields.barcode) await form.getByRole('textbox', { name: 'Box barcode (optional – scan it)' }).fill(fields.barcode);
+  if (fields.imeis) {
+    await form.getByRole('checkbox', { name: /Track each unit by IMEI/ }).check();
+    await form.getByRole('button', { name: '2 IMEIs per phone (dual SIM)' }).click();
+  } else {
+    await form.getByRole('textbox', { name: 'Opening stock' }).fill(fields.opening ?? '0');
+    await form.getByRole('textbox', { name: 'Purchase cost before GST ₹' }).fill('80');
+  }
+  await form.getByRole('button', { name: 'Save product' }).click();
+  await page.getByText(/Product A-\d{6} added\./).last().waitFor();
 }
 /** Waits until the status strip shows the given text (it refreshes every 3 seconds). */
 const strip = (page: Page, text: RegExp) => page.getByTestId('sync-status').filter({ hasText: text }).waitFor({ timeout: 20_000 });
 
+/** UI-created products only (SKUs A-…); the seeded demo products were never announced to the server. */
+const counterStock = () => onCounterDb(counter => Object.fromEntries(counter.prepare("SELECT sku, quantity FROM inventory WHERE sku GLOB 'A-[0-9]*' ORDER BY sku").all().map(row => [String(row.sku), Number(row.quantity)])));
+const centralStock = async () => Object.fromEntries((await central.query<{ sku: string; quantity: number }>('SELECT sku, quantity FROM inventory_balance WHERE branch_id = $1 ORDER BY sku', [branchId])).rows.map(row => [row.sku, row.quantity]));
 const centralSaleCount = async () => Number((await central.query('SELECT COUNT(*)::int AS n FROM sale WHERE device_id = $1', [deviceId])).rows[0].n);
 async function waitForCentralSales(count: number): Promise<void> {
   for (let attempt = 0; attempt < 40; attempt++) {
@@ -118,24 +158,36 @@ async function waitForCentralSales(count: number): Promise<void> {
 }
 
 try {
-  // A. Billing before the counter is connected: everything waits locally.
+  // A. Before connecting, the owner sets up products, receives a phone and bills; everything waits on the laptop.
   let page = await openCounter('Demo Owner');
   await strip(page, /^Not connected to server$/);
-  await page.getByRole('searchbox', { name: 'Search products' }).fill('cable');
-  await page.getByRole('button', { name: 'Add Demo USB-C cable 1 m' }).click();
+  await addProduct(page, { name: 'Rehearsal cable', price: '199', hsn: '8544', barcode: '2000001000991', opening: '10' });
+  await addProduct(page, { name: 'Rehearsal phone', price: '12999', hsn: '8517', imeis: true });
+  await page.getByRole('searchbox', { name: 'Find product to receive' }).fill('Rehearsal phone');
+  await page.getByText(/A-\d{6} · 0 in stock · IMEI tracked/).click();
+  await page.getByRole('heading', { name: 'Receive stock' }).click();
+  await scan(page, DEV_IMEIS[6]);
+  await scan(page, DEV_IMEIS[7]);
+  await page.getByLabel('IMEI 2 of phone 1').filter({ hasText: DEV_IMEIS[7] }).waitFor();
+  await page.getByRole('textbox', { name: 'Purchase cost before GST of Rehearsal phone' }).fill('10500');
+  await page.getByRole('button', { name: 'Receive stock' }).click();
+  await page.getByText('Stock received: 1 × Rehearsal phone.').waitFor();
+  await page.getByRole('button', { name: 'Billing', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Search products' }).fill('Rehearsal cable');
+  await page.getByRole('button', { name: 'Add Rehearsal cable' }).click();
   await page.getByRole('textbox', { name: 'Name' }).fill('Rehearsal Customer');
   await page.getByRole('textbox', { name: 'Mobile (WhatsApp)' }).fill('9876543210');
   await page.getByRole('checkbox', { name: /Customer agreed/ }).check();
   const invoices = [await completeSale(page, 'UPI')];
   await page.getByRole('heading', { name: 'Current bill' }).click();
-  await scan(page, DEV_IMEIS[0]);
-  await page.getByLabel('IMEIs of Demo smartphone 128 GB').filter({ hasText: DEV_IMEIS[0] }).waitFor();
+  await scan(page, DEV_IMEIS[7]);
+  await page.getByLabel('IMEIs of Rehearsal phone').filter({ hasText: DEV_IMEIS[7] }).waitFor();
   invoices.push(await completeSale(page, 'UPI'));
-  await strip(page, /^Not connected to server · 2 waiting$/);
-  step(`Billed ${invoices.join(', ')} before connecting (customer with WhatsApp consent, IMEI phone); strip shows "Not connected · 2 waiting"`);
+  await strip(page, /^Not connected to server · 5 waiting$/);
+  step(`Owner added a cable (barcode, opening stock) and an IMEI phone, received the phone, and billed ${invoices.join(', ')} before connecting: "Not connected · 5 waiting"`);
 
   // B. The owner connects through the counter screen.
-  await central.query('INSERT INTO device (id, branch_id, secret_hash) VALUES ($1, $2, $3)', [deviceId, 'branch-a', hashDeviceSecret(secret)]);
+  await central.query('INSERT INTO device (id, branch_id, secret_hash) VALUES ($1, $2, $3)', [deviceId, branchId, hashDeviceSecret(secret)]);
   await page.getByRole('button', { name: 'Connect to server' }).click();
   const form = page.getByRole('form', { name: 'Connect to server' });
   assert.equal(await form.getByTestId('device-id').innerText(), deviceId);
@@ -152,16 +204,30 @@ try {
   await strip(page, /^Synced at [^·]+$/);
   await waitForCentralSales(2);
   assert.ok(!readFileSync(join(profile, 'sync.json'), 'utf8').includes(secret), 'device secret is stored encrypted');
-  step('Owner connected in the app: refused while the server was down and with a wrong code; with the right code the 2 waiting bills synced on their own and the secret is stored encrypted');
+  step('Owner connected in the app: refused while the server was down and with a wrong code; with the right code all 5 waiting changes synced on their own; the secret is stored encrypted');
 
-  // C. A new sale syncs straight away.
-  await page.getByRole('heading', { name: 'Current bill' }).click();
-  await scan(page, '2000001000038');
-  await page.getByRole('button', { name: 'One more Demo 20 W charger' }).waitFor();
-  invoices.push(await completeSale(page, 'Cash', '1000'));
+  // C. Stock correction, price edit and a cash sale at the new price, each syncing straight away.
+  await page.getByRole('button', { name: 'Stock', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Find product to correct' }).fill('Rehearsal cable');
+  await page.keyboard.press('Enter');
+  await page.getByRole('combobox', { name: 'Reason' }).selectOption('damaged');
+  await page.getByRole('button', { name: 'Save correction' }).click();
+  await page.getByText('Corrected Rehearsal cable: -1.').waitFor();
+  const editPanel = page.getByRole('region', { name: 'Edit product' });
+  await editPanel.getByRole('searchbox', { name: 'Find product to edit' }).fill('Rehearsal cable');
+  await page.keyboard.press('Enter');
+  await editPanel.getByRole('textbox', { name: 'Selling price before GST ₹' }).fill('219');
+  await editPanel.getByRole('button', { name: 'Save changes' }).click();
+  await page.getByText('Rehearsal cable saved.', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Billing', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Search products' }).fill('Rehearsal cable');
+  await page.getByRole('button', { name: 'Add Rehearsal cable' }).click();
+  invoices.push(await completeSale(page, 'Cash', '300'));
   await waitForCentralSales(3);
   await strip(page, /^Synced at [^·]+$/);
-  step(`Cash sale ${invoices[2]} reached the server by itself within seconds`);
+  const prices = (await central.query<{ price_version: number; price: number }>("SELECT price_version, price_paise::int AS price FROM product WHERE branch_id = $1 AND name = 'Rehearsal cable'", [branchId])).rows;
+  assert.deepEqual(prices, [{ price_version: 2, price: 21900 }]);
+  step(`Stock correction, price edit (₹199 → ₹219, price version 2) and cash sale ${invoices[2]} at the new price all reached the server by themselves`);
 
   // D. Server crash, offline billing, app restart with the queue, recovery.
   await stopServer('SIGKILL');
@@ -174,7 +240,7 @@ try {
   await page.getByRole('button', { name: 'Sync now' }).click();
   await strip(page, /^Synced at [^·]+$/);
   await waitForCentralSales(4);
-  step(`Server killed; ${invoices[3]} billed offline ("Offline · 1 waiting"), survived an app restart with the connection kept, and synced once the server returned (4 sales)`);
+  step(`Server killed; ${invoices[3]} billed offline ("Offline · 1 waiting"), survived an app restart with the connection kept, and synced once the server returned`);
 
   // E. Lost acknowledgement: the counter resends everything it has.
   await closeCounter();
@@ -183,24 +249,33 @@ try {
   await page.getByRole('button', { name: 'Sync now' }).click();
   await strip(page, /^Synced at [^·]+$/);
   assert.equal(await centralSaleCount(), 4);
-  step('Lost acknowledgement: all 4 resent from the app, still exactly 4 sales on the server');
+  const operations = (await central.query<{ type: string; status: string }>('SELECT type, status FROM sync_operation WHERE device_id = $1 ORDER BY sequence', [deviceId])).rows;
+  assert.deepEqual(operations.map(operation => operation.type), ['product.created', 'product.created', 'stock.received', 'sale.completed', 'sale.completed', 'stock.adjusted', 'product.updated', 'sale.completed', 'sale.completed']);
+  assert.ok(operations.every(operation => operation.status === 'applied'), 'every operation applied, none flagged');
+  assert.deepEqual(await centralStock(), counterStock());
+  assert.match(await runCommand(['src/server/admin.ts', 'check-balances']), /All balances match the ledger/);
+  step(`Lost acknowledgement: all 9 changes resent, none duplicated; all 9 applied with no flags; the server's stock equals the counter's (${JSON.stringify(counterStock())}) and check-balances agrees`);
 
-  // F. A bad operation pauses this counter; the next bill shows the pause on the counter.
+  // F. A bad operation pauses this counter; the resolve command resumes it.
   const badRequest = randomUUID();
   const bad = await fetch(`http://127.0.0.1:${port}/sync/v1/operations`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-device-id': deviceId, authorization: `Bearer ${secret}`, 'x-request-id': badRequest },
-    body: JSON.stringify({ operations: [{ operationId: randomUUID(), type: 'sale.completed', schemaVersion: 1, deviceId, branchId: 'branch-a', sequence: 99 }] }),
+    body: JSON.stringify({ operations: [{ operationId: randomUUID(), type: 'sale.completed', schemaVersion: 1, deviceId, branchId, sequence: 99 }] }),
   });
   assert.equal(((await bad.json()) as { paused: boolean }).paused, true);
   invoices.push(await sellCable(page));
   await strip(page, /^Sync paused · 1 waiting – contact the owner \(ref [0-9a-f]{8}\)$/);
-  const issues = (await central.query<{ kind: string; cause: string }>('SELECT kind, cause FROM sync_issue WHERE device_id = $1', [deviceId])).rows;
-  assert.deepEqual(issues.filter(issue => issue.kind === 'integrity').map(issue => issue.cause), ['sequence_gap']);
-  // Reruns reuse invoice numbers from earlier rehearsals; those must be flagged anomalies, never pauses.
-  assert.ok(issues.filter(issue => issue.kind !== 'integrity').every(issue => issue.cause === 'invoice_number_reused'));
+  const issues = (await central.query<{ id: string; kind: string; cause: string }>("SELECT id, kind, cause FROM sync_issue WHERE device_id = $1 AND status = 'open'", [deviceId])).rows;
+  assert.deepEqual(issues.map(issue => [issue.kind, issue.cause]), [['integrity', 'sequence_gap']]);
+  assert.match(await runCommand(['src/server/admin.ts', 'issues']), new RegExp(`${issues[0]!.id}\\s+PAUSED\\s+${deviceId}`));
+  assert.match(await runCommand(['src/server/admin.ts', 'resolve', issues[0]!.id, '--by', 'Rehearsal', '--reason', 'Forged gap operation sent by the rehearsal']), /will resend/);
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  await strip(page, /^Synced at [^·]+$/);
+  await waitForCentralSales(5);
+  assert.deepEqual(await centralStock(), counterStock());
   await closeCounter();
-  step(`Gap operation paused the counter; the next bill ${invoices[4]} stayed on the laptop and the strip says "Sync paused – contact the owner" with a reference`);
+  step(`Gap operation paused the counter ("Sync paused – contact the owner"); sync:issues listed it, sync:resolve resumed it, and ${invoices[4]} synced on Sync now; stock still matches`);
 
   // G. Both logs explain every request, and nothing sensitive is in them or on the server.
   await stopServer('SIGINT');
@@ -238,6 +313,11 @@ try {
   step(`All ${counterRequests.size} answered sync requests the counter logged appear in the server log under the same ID; the ${unanswered.length} unanswered ones are logged with ECONNREFUSED; no customer details or device secret in either log or on the server`);
 
   console.log(`\nRehearsal ${run} passed: ${steps.length} checks.\nCounter log: ${counterLog}\nServer log: ${serverLog}`);
+} catch (error) {
+  // The screen at the moment of failure is usually the fastest diagnosis.
+  const shot = join(profile, 'failure.png');
+  await currentPage?.screenshot({ path: shot }).then(() => console.error(`Screenshot of the counter at failure: ${shot}`), () => undefined);
+  throw error;
 } finally {
   await closeCounter().catch(() => undefined);
   await stopServer('SIGINT').catch(() => undefined);

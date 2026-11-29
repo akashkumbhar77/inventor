@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { PGlite } from '@electric-sql/pglite';
 import type { INestApplication, LoggerService } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { allMigrationsSql } from '../server/migrations.js';
 import type { Actor } from '../domain/permissions.js';
 import { createSyncServer } from '../server/server.js';
 import { openCounterDatabase } from './database.js';
@@ -12,7 +12,7 @@ import { pushOutbox, SyncHttpError, type SyncTarget } from './sync-client.js';
 
 const NOW = Date.parse('2026-11-28T10:00:00Z');
 const cashier: Actor = { userId: 'user-cashier-a', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 };
-const migration = readFileSync(new URL('../../prisma/migrations/20261129000000_sync_slice_1/migration.sql', import.meta.url), 'utf8');
+const migration = allMigrationsSql();
 const silent: LoggerService = { log() {}, warn() {}, error() {} };
 
 let server: PGlite;

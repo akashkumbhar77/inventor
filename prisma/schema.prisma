@@ -57,6 +57,8 @@ model SyncIssue {
   status      String    @default("open")
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   resolvedAt  DateTime? @map("resolved_at") @db.Timestamptz(3)
+  resolvedBy  String?   @map("resolved_by")
+  resolution  String?
 
   device Device @relation(fields: [deviceId], references: [id])
 
@@ -110,4 +112,140 @@ model SaleLine {
 
   @@id([saleId, lineNo])
   @@map("sale_line")
+}
+
+// --- Slice 3: catalog, stock ledger and phones as reported by the counters. The counter is the single writer of its
+// branch stock (architecture §2), so these record what it did; nothing here can refuse a committed counter fact.
+// No foreign keys to product: a fact about a product the server has not seen is recorded and flagged (D1), not rejected.
+
+/// Branch-scoped product. SKUs carry the branch code (A-000001), but seeded SKUs can repeat across branches.
+model Product {
+  branchId      String   @map("branch_id")
+  sku           String
+  name          String
+  pricePaise    BigInt   @map("price_paise")
+  gstRateBp     Int      @map("gst_rate_bp")
+  hsnCode       String   @map("hsn_code")
+  priceVersion  Int      @map("price_version")
+  serialTracked Boolean  @map("serial_tracked")
+  imeisPerUnit  Int?     @map("imeis_per_unit")
+  createdAt     DateTime @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @map("updated_at") @db.Timestamptz(3)
+
+  @@id([branchId, sku])
+  @@map("product")
+}
+
+/// One row per product.created or product.updated: the product as it was after that change.
+model ProductVersion {
+  operationId   String   @id @map("operation_id")
+  branchId      String   @map("branch_id")
+  sku           String
+  priceVersion  Int      @map("price_version")
+  name          String
+  pricePaise    BigInt   @map("price_paise")
+  gstRateBp     Int      @map("gst_rate_bp")
+  hsnCode       String   @map("hsn_code")
+  serialTracked Boolean  @map("serial_tracked")
+  imeisPerUnit  Int?     @map("imeis_per_unit")
+  changes       Json?
+  createdAt     DateTime @map("created_at") @db.Timestamptz(3)
+
+  @@index([branchId, sku])
+  @@map("product_version")
+}
+
+/// Box barcodes, unique within a branch. The same box at both branches is expected until merges (D7, slice 4).
+model ProductBarcode {
+  branchId String   @map("branch_id")
+  code     String
+  sku      String
+  linkedAt DateTime @map("linked_at") @db.Timestamptz(3)
+
+  @@id([branchId, code])
+  @@index([branchId, sku])
+  @@map("product_barcode")
+}
+
+model StockReceipt {
+  id          String   @id
+  operationId String   @unique @map("operation_id")
+  branchId    String   @map("branch_id")
+  userId      String   @map("user_id")
+  reference   String?
+  createdAt   DateTime @map("created_at") @db.Timestamptz(3)
+
+  lines StockReceiptLine[]
+
+  @@map("stock_receipt")
+}
+
+model StockReceiptLine {
+  receiptId     String @map("receipt_id")
+  sku           String
+  quantity      Int
+  unitCostPaise BigInt @map("unit_cost_paise")
+  units         Json?
+
+  receipt StockReceipt @relation(fields: [receiptId], references: [id])
+
+  @@id([receiptId, sku])
+  @@map("stock_receipt_line")
+}
+
+model StockAdjustment {
+  id           String   @id
+  operationId  String   @unique @map("operation_id")
+  branchId     String   @map("branch_id")
+  userId       String   @map("user_id")
+  sku          String
+  quantity     Int
+  reason       String
+  note         String?
+  costPaise    BigInt?  @map("cost_paise")
+  removeImeis  Json?    @map("remove_imeis")
+  restoreImeis Json?    @map("restore_imeis")
+  createdAt    DateTime @map("created_at") @db.Timestamptz(3)
+
+  @@map("stock_adjustment")
+}
+
+/// Append-only stock ledger. Quantity is signed; cost is as the counter recorded it (stock value comes in slice 5).
+model InventoryMovement {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId    String   @map("branch_id")
+  sku         String
+  quantity    Int
+  /// opening | receive | sale | adjustment
+  reason      String
+  costPaise   BigInt?  @map("cost_paise")
+  operationId String   @map("operation_id")
+  createdAt   DateTime @map("created_at") @db.Timestamptz(3)
+
+  @@index([branchId, sku])
+  @@index([operationId])
+  @@map("inventory_movement")
+}
+
+/// Projection of inventory_movement, updated in the same transaction. `sync:check-balances` compares it with a rebuild.
+model InventoryBalance {
+  branchId String @map("branch_id")
+  sku      String
+  quantity Int
+
+  @@id([branchId, sku])
+  @@map("inventory_balance")
+}
+
+/// IMEI-tracked phones. A dual-SIM phone is one unit found by either IMEI.
+model SerialUnit {
+  imei      String   @id
+  imei2     String?  @unique
+  branchId  String   @map("branch_id")
+  sku       String
+  /// in_stock | sold | removed
+  status    String
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(3)
+
+  @@map("serial_unit")
 }

@@ -1,24 +1,17 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { PGlite } from '@electric-sql/pglite';
 import type { INestApplication, LoggerService } from '@nestjs/common';
-import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Actor } from '../domain/permissions.js';
 import { openCounterDatabase } from '../counter/database.js';
 import { completeSale, type SaleLineRequest } from '../counter/sale.js';
-import { createPostgresDatabase } from './postgres.js';
 import { createSyncServer } from './server.js';
+import { openTestDatabase } from './test-database.js';
 import type { SyncDatabase } from './sync.js';
 
 const NOW = Date.parse('2026-11-28T10:00:00Z');
 const cashier: Actor = { userId: 'user-cashier-a', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 };
-const migration = readFileSync(new URL('../../prisma/migrations/20261129000000_sync_slice_1/migration.sql', import.meta.url), 'utf8');
 type Operation = Record<string, unknown> & { operationId: string; sequence: number };
 
-/** Set to run against a real server, e.g. postgresql:///stockroom_test. Each test gets its own schema, dropped afterwards. */
-const realDatabaseUrl = process.env.SYNC_TEST_DATABASE_URL;
 let db: SyncDatabase;
 let closeDb: () => Promise<void>;
 let logs: { level: string; message: string; fields: Record<string, unknown>; error?: Error }[];
@@ -72,27 +65,7 @@ const record = (level: string) => (message: unknown, ...params: unknown[]) => {
 const capture: LoggerService = { log: record('log'), warn: record('warn'), error: record('error'), debug: record('debug'), verbose: record('verbose'), fatal: record('fatal') };
 const logged = (message: string) => logs.filter(entry => entry.message === message);
 
-async function openDatabase(): Promise<{ db: SyncDatabase; close: () => Promise<void> }> {
-  if (!realDatabaseUrl) {
-    const lite = new PGlite();
-    await lite.exec(migration);
-    return { db: lite, close: () => lite.close() };
-  }
-  const schema = `sync_test_${randomUUID().replaceAll('-', '')}`;
-  const admin = new pg.Client({ connectionString: realDatabaseUrl });
-  await admin.connect();
-  await admin.query(`CREATE SCHEMA ${schema}`);
-  const pool = new pg.Pool({ connectionString: realDatabaseUrl, options: `-c search_path=${schema}` });
-  await pool.query(migration);
-  return {
-    db: createPostgresDatabase(pool, capture),
-    close: async () => {
-      await pool.end();
-      await admin.query(`DROP SCHEMA ${schema} CASCADE`);
-      await admin.end();
-    },
-  };
-}
+const openDatabase = () => openTestDatabase(capture);
 
 const count = async (table: string) => Number((await db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${table}`)).rows[0]!.n);
 const device = async () => (await db.query<{ last_sequence: number; paused_at: Date | null }>("SELECT last_sequence, paused_at FROM device WHERE id = 'device-a'")).rows[0]!;
@@ -104,6 +77,15 @@ beforeEach(async () => {
   ({ db, close: closeDb } = await openDatabase());
   await db.query("INSERT INTO device (id, branch_id, secret_hash) VALUES ('device-a', 'branch-a', $1), ('device-b', 'branch-b', $2)",
     [createHash('sha256').update('secret-a').digest(), createHash('sha256').update('secret-b').digest()]);
+  // These protocol tests sell from a counter whose catalog was seeded directly, so the server is told about the same
+  // products. The "every operation type" tests below build both sides through real counter operations instead.
+  await db.query(`INSERT INTO product (branch_id, sku, name, price_paise, gst_rate_bp, hsn_code, price_version, serial_tracked, imeis_per_unit, created_at, updated_at) VALUES
+    ('branch-a', 'DEMO-CABLE-01', 'Demo USB-C cable', 29900, 1800, '8544', 1, false, NULL, now(), now()),
+    ('branch-a', 'DEMO-PHONE-1', 'Demo single-SIM phone', 900000, 1800, '8517', 1, true, 1, now(), now()),
+    ('branch-a', 'DEMO-PHONE-2', 'Demo dual-SIM phone', 1500000, 1800, '8517', 1, true, 2, now(), now())`);
+  await db.query("INSERT INTO inventory_balance (branch_id, sku, quantity) VALUES ('branch-a', 'DEMO-CABLE-01', 10), ('branch-a', 'DEMO-PHONE-1', 1), ('branch-a', 'DEMO-PHONE-2', 1)");
+  await db.query(`INSERT INTO serial_unit (imei, imei2, branch_id, sku, status, updated_at) VALUES
+    ('100000000000017', NULL, 'branch-a', 'DEMO-PHONE-1', 'in_stock', now()), ('100000000000025', '100000000000033', 'branch-a', 'DEMO-PHONE-2', 'in_stock', now())`);
   await start();
 });
 
@@ -205,7 +187,7 @@ describe('T-15: integrity failures pause the queue and are retained (D1)', () =>
     ['malformed_operation', (op: Operation) => ({ ...op, lines: [] })],
     ['malformed_operation', (op: Operation) => ({ ...op, totalPaise: (op.totalPaise as number) + 1 })],
     ['malformed_operation', (op: Operation) => ({ ...op, sequence: 'one' })],
-    ['unsupported_operation', (op: Operation) => ({ ...op, type: 'product.created' })],
+    ['unsupported_operation', (op: Operation) => ({ ...op, type: 'transfer.dispatched' })],
     ['unsupported_operation', (op: Operation) => ({ ...op, schemaVersion: 2 })],
   ])('pauses with %s and changes nothing', async (cause, corrupt) => {
     const [sale] = counterOutbox(1);

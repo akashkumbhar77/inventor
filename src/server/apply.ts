@@ -1,0 +1,216 @@
+import { z } from 'zod';
+import type { SqlRunner } from './sync.js';
+
+/**
+ * Business effects of each counter operation type, inside the caller's transaction. The counter already committed each
+ * fact, so nothing here refuses one: a fact that does not fit the central records is applied as far as it safely can be
+ * and returned as an anomaly for reconciliation (D1). Inserts that could collide use ON CONFLICT so a flag never
+ * becomes a database error that would block the queue.
+ */
+export interface Anomaly {
+  cause: string;
+  detail: string;
+}
+export interface ApplyContext {
+  tx: SqlRunner;
+  operationId: string;
+  branchId: string;
+  deviceId: string;
+  anomalies: Anomaly[];
+}
+
+const id = z.string().min(1).max(100);
+const paise = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const quantity = z.number().int().positive().max(2 ** 31 - 1);
+const imei = z.string().regex(/^\d{15}$/);
+const phone = z.strictObject({ imei, imei2: imei.optional() });
+const common = { userId: id, createdAt: z.iso.datetime() };
+const productFields = {
+  sku: id, name: z.string().min(1).max(200), pricePaise: paise, gstRateBp: z.number().int().min(0).max(10_000), hsnCode: z.string().max(8),
+  serialTracked: z.boolean(), imeisPerUnit: z.union([z.literal(1), z.literal(2)]).nullable(),
+};
+
+export const schemas = {
+  'sale.completed': z.looseObject({
+    ...common, saleId: id, invoiceNumber: z.string().min(1).max(40), checkoutId: id, testBill: z.boolean(), totalPaise: paise,
+    payment: z.looseObject({ method: z.enum(['cash', 'upi', 'card']), tenderedPaise: paise.nullable(), changePaise: paise }),
+    lines: z.array(z.looseObject({
+      lineNo: z.number().int().positive(), sku: id, name: z.string().min(1).max(200), quantity,
+      unitPricePaise: paise, priceVersion: z.number().int().positive(), hsnCode: z.string().max(8), gstRateBp: z.number().int().min(0).max(10_000),
+      discountPaise: paise, taxablePaise: paise, cgstPaise: paise, sgstPaise: paise, amountPaise: paise, costPaise: paise.nullable(),
+      phones: z.array(phone).nullable(),
+    })).min(1).max(200),
+  }).refine(sale => sale.lines.reduce((sum, line) => sum + line.amountPaise, 0) === sale.totalPaise, 'Sale total does not match its lines'),
+  'product.created': z.looseObject({ ...common, ...productFields, barcode: z.string().min(1).max(64).nullable(), openingQuantity: z.number().int().min(0).max(99_999), costPaise: paise.nullable() }),
+  'barcode.linked': z.looseObject({ ...common, sku: id, barcode: z.string().min(1).max(64) }),
+  'stock.received': z.looseObject({
+    ...common, receiptId: id, reference: z.string().max(60).nullable(),
+    lines: z.array(z.looseObject({ sku: id, quantity, unitCostPaise: paise, units: z.array(phone).optional() })).min(1).max(200),
+  }),
+  'stock.adjusted': z.looseObject({
+    ...common, adjustmentId: id, sku: id, quantity: z.number().int().min(-99_999).max(99_999).refine(value => value !== 0), reason: z.string().min(1).max(40),
+    note: z.string().max(200).nullable(), costPaise: z.number().int().max(Number.MAX_SAFE_INTEGER).nullable(), removeImeis: z.array(imei).nullable(), restoreImeis: z.array(imei).nullable(),
+  }),
+  'product.updated': z.looseObject({
+    ...common, ...productFields, barcodes: z.array(z.string().min(1).max(64)).max(10), priceVersion: z.number().int().positive(), changes: z.record(z.string(), z.unknown()),
+  }),
+};
+export type OperationType = keyof typeof schemas;
+export const isSupportedType = (type: string): type is OperationType => Object.hasOwn(schemas, type);
+
+type Product = { price_version: number; serial_tracked: boolean };
+async function findProduct(context: ApplyContext, sku: string): Promise<Product | undefined> {
+  const [product] = (await context.tx.query<Product>('SELECT price_version, serial_tracked FROM product WHERE branch_id = $1 AND sku = $2', [context.branchId, sku])).rows;
+  if (!product) context.anomalies.push({ cause: 'unknown_product', detail: `Product ${sku} was never created on the server for ${context.branchId}` });
+  return product;
+}
+
+/** Appends a movement and moves the balance with it; a balance going below zero is flagged, never refused. */
+async function move(context: ApplyContext, sku: string, quantityDelta: number, reason: string, costPaise: number | null, createdAt: string): Promise<void> {
+  await context.tx.query('INSERT INTO inventory_movement (branch_id, sku, quantity, reason, cost_paise, operation_id, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+    [context.branchId, sku, quantityDelta, reason, costPaise, context.operationId, createdAt]);
+  const [balance] = (await context.tx.query<{ quantity: number }>(`INSERT INTO inventory_balance (branch_id, sku, quantity) VALUES ($1, $2, $3)
+    ON CONFLICT (branch_id, sku) DO UPDATE SET quantity = inventory_balance.quantity + excluded.quantity RETURNING quantity`, [context.branchId, sku, quantityDelta])).rows;
+  if (balance!.quantity < 0) context.anomalies.push({ cause: 'negative_stock', detail: `${sku} would be at ${balance!.quantity} on the server` });
+}
+
+/** Moves phones between statuses, found by either IMEI at this branch. A phone not in the expected status is flagged. */
+async function setPhones(context: ApplyContext, codes: string[], from: string, to: string, createdAt: string): Promise<void> {
+  for (const code of codes) {
+    const updated = await context.tx.query(`UPDATE serial_unit SET status = $4, updated_at = $5 WHERE (imei = $1 OR imei2 = $1) AND branch_id = $2 AND status = $3 RETURNING imei`,
+      [code, context.branchId, from, to, createdAt]);
+    if (updated.rows.length === 0) context.anomalies.push({ cause: 'phone_status_mismatch', detail: `IMEI ${code} was not ${from.replace('_', ' ')} at ${context.branchId} on the server` });
+  }
+}
+
+async function addPhones(context: ApplyContext, sku: string, units: z.infer<typeof phone>[], createdAt: string): Promise<void> {
+  for (const unit of units) {
+    const inserted = await context.tx.query(`INSERT INTO serial_unit (imei, imei2, branch_id, sku, status, updated_at) VALUES ($1, $2, $3, $4, 'in_stock', $5)
+      ON CONFLICT DO NOTHING RETURNING imei`, [unit.imei, unit.imei2 ?? null, context.branchId, sku, createdAt]);
+    if (inserted.rows.length === 0) context.anomalies.push({ cause: 'duplicate_imei', detail: `IMEI ${unit.imei}${unit.imei2 ? `/${unit.imei2}` : ''} is already on record` });
+  }
+}
+
+/** Links barcodes; one already used by another product at this branch is flagged and left where it is. */
+async function linkBarcodes(context: ApplyContext, sku: string, codes: string[], createdAt: string): Promise<void> {
+  for (const code of codes) {
+    const [owner] = (await context.tx.query<{ sku: string }>(`INSERT INTO product_barcode (branch_id, code, sku, linked_at) VALUES ($1, $2, $3, $4)
+      ON CONFLICT (branch_id, code) DO UPDATE SET code = excluded.code RETURNING sku`, [context.branchId, code, sku, createdAt])).rows;
+    if (owner!.sku !== sku) context.anomalies.push({ cause: 'barcode_conflict', detail: `Barcode ${code} already belongs to ${owner!.sku} at ${context.branchId}` });
+  }
+}
+
+type Fields<T extends OperationType> = z.infer<(typeof schemas)[T]>;
+
+async function recordVersion(context: ApplyContext, product: Fields<'product.created'> | Fields<'product.updated'>, priceVersion: number, changes: unknown): Promise<void> {
+  await context.tx.query(`INSERT INTO product_version (operation_id, branch_id, sku, price_version, name, price_paise, gst_rate_bp, hsn_code, serial_tracked, imeis_per_unit, changes, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+  [context.operationId, context.branchId, product.sku, priceVersion, product.name, product.pricePaise, product.gstRateBp, product.hsnCode, product.serialTracked, product.imeisPerUnit,
+    changes === null ? null : JSON.stringify(changes), product.createdAt]);
+}
+
+export const appliers: { [T in OperationType]: (context: ApplyContext, operation: Fields<T>) => Promise<void> } = {
+  async 'sale.completed'(context, sale) {
+    const { tx } = context;
+    // A reused invoice number is recorded and flagged (D1); test bills reuse numbers after the go-live wipe (D4).
+    const reused = (await tx.query('SELECT 1 FROM sale WHERE branch_id = $1 AND invoice_number = $2 AND test_bill = $3 LIMIT 1', [context.branchId, sale.invoiceNumber, sale.testBill])).rows.length > 0;
+    if (reused) context.anomalies.push({ cause: 'invoice_number_reused', detail: `Invoice ${sale.invoiceNumber} was already received for this branch` });
+    const inserted = await tx.query(`INSERT INTO sale (id, operation_id, branch_id, device_id, user_id, checkout_id, invoice_number, total_paise, payment_method, tendered_paise, change_paise, test_bill, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT DO NOTHING RETURNING id`,
+    [sale.saleId, context.operationId, context.branchId, context.deviceId, sale.userId, sale.checkoutId, sale.invoiceNumber, sale.totalPaise,
+      sale.payment.method, sale.payment.tenderedPaise, sale.payment.changePaise, sale.testBill, sale.createdAt]);
+    if (inserted.rows.length === 0) {
+      context.anomalies.push({ cause: 'duplicate_document', detail: `Sale ${sale.saleId} is already on record under another operation` });
+      return;
+    }
+    for (const line of sale.lines) {
+      // Customer details are deliberately not stored centrally until the DPDP review (D6).
+      await tx.query(`INSERT INTO sale_line (sale_id, line_no, sku, name, quantity, unit_price_paise, price_version, hsn_code, gst_rate_bp, discount_paise,
+        taxable_paise, cgst_paise, sgst_paise, amount_paise, cost_paise, phones) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+      [sale.saleId, line.lineNo, line.sku, line.name, line.quantity, line.unitPricePaise, line.priceVersion, line.hsnCode, line.gstRateBp, line.discountPaise,
+        line.taxablePaise, line.cgstPaise, line.sgstPaise, line.amountPaise, line.costPaise, line.phones === null ? null : JSON.stringify(line.phones)]);
+      const product = await findProduct(context, line.sku);
+      if (product && product.price_version !== line.priceVersion) {
+        context.anomalies.push({ cause: 'price_version_mismatch', detail: `${line.sku} sold at price version ${line.priceVersion}; the server has version ${product.price_version}` });
+      }
+      await move(context, line.sku, -line.quantity, 'sale', line.costPaise, sale.createdAt);
+      if (line.phones) await setPhones(context, line.phones.map(unit => unit.imei), 'in_stock', 'sold', sale.createdAt);
+    }
+  },
+
+  async 'product.created'(context, product) {
+    const created = await context.tx.query(`INSERT INTO product (branch_id, sku, name, price_paise, gst_rate_bp, hsn_code, price_version, serial_tracked, imeis_per_unit, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9, $9) ON CONFLICT DO NOTHING RETURNING sku`,
+    [context.branchId, product.sku, product.name, product.pricePaise, product.gstRateBp, product.hsnCode, product.serialTracked, product.imeisPerUnit, product.createdAt]);
+    if (created.rows.length === 0) context.anomalies.push({ cause: 'duplicate_product', detail: `Product ${product.sku} already exists at ${context.branchId}` });
+    await recordVersion(context, product, 1, null);
+    if (product.barcode) await linkBarcodes(context, product.sku, [product.barcode], product.createdAt);
+    if (product.openingQuantity > 0) await move(context, product.sku, product.openingQuantity, 'opening', product.costPaise, product.createdAt);
+    else await context.tx.query('INSERT INTO inventory_balance (branch_id, sku, quantity) VALUES ($1, $2, 0) ON CONFLICT DO NOTHING', [context.branchId, product.sku]);
+  },
+
+  async 'barcode.linked'(context, link) {
+    await findProduct(context, link.sku);
+    await linkBarcodes(context, link.sku, [link.barcode], link.createdAt);
+  },
+
+  async 'stock.received'(context, receipt) {
+    const inserted = await context.tx.query('INSERT INTO stock_receipt (id, operation_id, branch_id, user_id, reference, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING id',
+      [receipt.receiptId, context.operationId, context.branchId, receipt.userId, receipt.reference, receipt.createdAt]);
+    if (inserted.rows.length === 0) {
+      // The counter writes one operation per receipt, so this is a second report of the same delivery: do not add the stock twice.
+      context.anomalies.push({ cause: 'duplicate_document', detail: `Receipt ${receipt.receiptId} is already on record under another operation` });
+      return;
+    }
+    for (const line of receipt.lines) {
+      await context.tx.query('INSERT INTO stock_receipt_line (receipt_id, sku, quantity, unit_cost_paise, units) VALUES ($1, $2, $3, $4, $5)',
+        [receipt.receiptId, line.sku, line.quantity, line.unitCostPaise, line.units ? JSON.stringify(line.units) : null]);
+      await findProduct(context, line.sku);
+      await move(context, line.sku, line.quantity, 'receive', line.quantity * line.unitCostPaise, receipt.createdAt);
+      if (line.units) await addPhones(context, line.sku, line.units, receipt.createdAt);
+    }
+  },
+
+  async 'stock.adjusted'(context, adjustment) {
+    const inserted = await context.tx.query(`INSERT INTO stock_adjustment (id, operation_id, branch_id, user_id, sku, quantity, reason, note, cost_paise, remove_imeis, restore_imeis, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING RETURNING id`,
+    [adjustment.adjustmentId, context.operationId, context.branchId, adjustment.userId, adjustment.sku, adjustment.quantity, adjustment.reason, adjustment.note, adjustment.costPaise,
+      adjustment.removeImeis ? JSON.stringify(adjustment.removeImeis) : null, adjustment.restoreImeis ? JSON.stringify(adjustment.restoreImeis) : null, adjustment.createdAt]);
+    if (inserted.rows.length === 0) {
+      context.anomalies.push({ cause: 'duplicate_document', detail: `Correction ${adjustment.adjustmentId} is already on record under another operation` });
+      return;
+    }
+    await findProduct(context, adjustment.sku);
+    await move(context, adjustment.sku, adjustment.quantity, 'adjustment', adjustment.costPaise, adjustment.createdAt);
+    if (adjustment.removeImeis) await setPhones(context, adjustment.removeImeis, 'in_stock', 'removed', adjustment.createdAt);
+    if (adjustment.restoreImeis) await setPhones(context, adjustment.restoreImeis, 'removed', 'in_stock', adjustment.createdAt);
+  },
+
+  async 'product.updated'(context, product) {
+    const updated = await context.tx.query(`UPDATE product SET name = $3, price_paise = $4, gst_rate_bp = $5, hsn_code = $6, price_version = $7, serial_tracked = $8, imeis_per_unit = $9, updated_at = $10
+      WHERE branch_id = $1 AND sku = $2 RETURNING sku`,
+    [context.branchId, product.sku, product.name, product.pricePaise, product.gstRateBp, product.hsnCode, product.priceVersion, product.serialTracked, product.imeisPerUnit, product.createdAt]);
+    if (updated.rows.length === 0) {
+      // The update carries the whole product, so the server can start tracking it; still flagged so someone checks why it was unknown.
+      context.anomalies.push({ cause: 'unknown_product', detail: `Product ${product.sku} was edited before the server knew it; recorded from the edit` });
+      await context.tx.query(`INSERT INTO product (branch_id, sku, name, price_paise, gst_rate_bp, hsn_code, price_version, serial_tracked, imeis_per_unit, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)`,
+      [context.branchId, product.sku, product.name, product.pricePaise, product.gstRateBp, product.hsnCode, product.priceVersion, product.serialTracked, product.imeisPerUnit, product.createdAt]);
+    }
+    await recordVersion(context, product, product.priceVersion, product.changes);
+    // `barcodes` is the full set after the edit.
+    await context.tx.query('DELETE FROM product_barcode WHERE branch_id = $1 AND sku = $2 AND NOT (code = ANY($3::text[]))', [context.branchId, product.sku, product.barcodes]);
+    await linkBarcodes(context, product.sku, product.barcodes, product.createdAt);
+  },
+};
+
+/** Balances rebuilt from the ledger, compared with the live projection (T-03). Returns only the rows that differ. */
+export async function checkBalances(db: SqlRunner): Promise<{ branchId: string; sku: string; live: number | null; rebuilt: number | null }[]> {
+  const { rows } = await db.query<{ branch_id: string; sku: string; live: number | null; rebuilt: number | null }>(`
+    WITH rebuilt AS (SELECT branch_id, sku, SUM(quantity)::int AS quantity FROM inventory_movement GROUP BY branch_id, sku)
+    SELECT coalesce(b.branch_id, r.branch_id) AS branch_id, coalesce(b.sku, r.sku) AS sku, b.quantity AS live, r.quantity AS rebuilt
+    FROM inventory_balance b FULL JOIN rebuilt r ON r.branch_id = b.branch_id AND r.sku = b.sku
+    WHERE coalesce(b.quantity, 0) <> coalesce(r.quantity, 0)
+    ORDER BY 1, 2`);
+  return rows.map(row => ({ branchId: row.branch_id, sku: row.sku, live: row.live, rebuilt: row.rebuilt }));
+}

@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { LoggerService } from '@nestjs/common';
+import { appliers, isSupportedType, schemas, type Anomaly, type ApplyContext } from './apply.js';
 import { z } from 'zod';
 
 /** The part of a PostgreSQL client the sync apply needs. PGlite fits as is; a `pg` pool needs a small transaction wrapper. */
@@ -33,20 +34,8 @@ export const pushSchema = z.strictObject({
 });
 
 const id = z.string().min(1).max(100);
-const paise = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const envelope = z.looseObject({
   type: z.string(), schemaVersion: z.number().int(), deviceId: id, branchId: id, sequence: z.number().int().positive().max(2 ** 31 - 1),
-});
-const saleCompleted = z.looseObject({
-  saleId: id, invoiceNumber: z.string().min(1).max(40), checkoutId: id, userId: id, createdAt: z.iso.datetime(), testBill: z.boolean(),
-  totalPaise: paise,
-  payment: z.looseObject({ method: z.enum(['cash', 'upi', 'card']), tenderedPaise: paise.nullable(), changePaise: paise }),
-  lines: z.array(z.looseObject({
-    lineNo: z.number().int().positive(), sku: id, name: z.string().min(1).max(200), quantity: z.number().int().positive().max(2 ** 31 - 1),
-    unitPricePaise: paise, priceVersion: z.number().int().positive(), hsnCode: z.string().max(8), gstRateBp: z.number().int().min(0).max(10_000),
-    discountPaise: paise, taxablePaise: paise, cgstPaise: paise, sgstPaise: paise, amountPaise: paise, costPaise: paise.nullable(),
-    phones: z.array(z.strictObject({ imei: z.string(), imei2: z.string().optional() })).nullable(),
-  })).min(1).max(200),
 });
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest();
@@ -105,7 +94,7 @@ export async function pushOperations(db: SyncDatabase, request: {
         logger.warn('sync.queue_paused', { ...fields, cause: error.reason, detail: error.message, issueOpened });
         result = { outcome: 'paused' };
       }
-      if (result.reason === 'invoice_number_reused') logger.warn('sync.operation_flagged', { ...fields, reason: result.reason });
+      if (result.anomalies) logger.warn('sync.operation_flagged', { ...fields, causes: result.anomalies.map(anomaly => anomaly.cause), details: result.anomalies.map(anomaly => anomaly.detail) });
       else if (result.reason === 'queue_already_paused') logger.warn('sync.operation_held', { ...fields, reason: result.reason });
       else if (result.outcome !== 'paused') logger.log('sync.operation', { ...fields, outcome: result.outcome, duplicate: result.reason === 'duplicate' });
       results.push({ operationId: operation.operationId, outcome: result.outcome });
@@ -123,7 +112,8 @@ export async function pushOperations(db: SyncDatabase, request: {
 type Operation = z.infer<typeof pushSchema>['operations'][number];
 interface Applied {
   outcome: SyncOutcome;
-  reason?: 'duplicate' | 'queue_already_paused' | 'invoice_number_reused';
+  reason?: 'duplicate' | 'queue_already_paused';
+  anomalies?: Anomaly[];
 }
 
 async function applyOperation(tx: SqlRunner, deviceId: string, operation: Operation, now: Date): Promise<Applied> {
@@ -147,37 +137,23 @@ async function applyOperation(tx: SqlRunner, deviceId: string, operation: Operat
   if (head.data.sequence !== expected) {
     throw new IntegrityError(head.data.sequence < expected ? 'sequence_reused' : 'sequence_gap', `Expected sequence ${expected}, received ${head.data.sequence}`);
   }
-  // shortcut: slice 1 accepts only sales; other types pause the queue until slice 3 adds them.
-  if (head.data.type !== 'sale.completed' || head.data.schemaVersion !== 1) throw new IntegrityError('unsupported_operation', `${head.data.type} v${head.data.schemaVersion} is not accepted yet`);
-  const parsed = saleCompleted.safeParse(operation);
+  if (!isSupportedType(head.data.type) || head.data.schemaVersion !== 1) throw new IntegrityError('unsupported_operation', `${head.data.type} v${head.data.schemaVersion} is not accepted by this server`);
+  const type = head.data.type;
+  const parsed = schemas[type].safeParse(operation);
   if (!parsed.success) throw new IntegrityError('malformed_operation', z.prettifyError(parsed.error));
-  const sale = parsed.data;
-  if (sale.lines.reduce((sum, line) => sum + line.amountPaise, 0) !== sale.totalPaise) throw new IntegrityError('malformed_operation', 'Sale total does not match its lines');
 
-  // A reused invoice number is a business anomaly: the counter already committed the sale, so record it and flag it (D1).
-  const reused = (await tx.query('SELECT 1 FROM sale WHERE branch_id = $1 AND invoice_number = $2 AND test_bill = $3 LIMIT 1',
-    [device.branch_id, sale.invoiceNumber, sale.testBill])).rows.length > 0;
-  const status = reused ? 'flagged' : 'applied';
-
-  // Customer details are deliberately not stored centrally until the DPDP review (D6).
-  await tx.query(`INSERT INTO sale (id, operation_id, branch_id, device_id, user_id, checkout_id, invoice_number, total_paise, payment_method, tendered_paise, change_paise, test_bill, created_at)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-  [sale.saleId, operation.operationId, device.branch_id, deviceId, sale.userId, sale.checkoutId, sale.invoiceNumber, sale.totalPaise,
-    sale.payment.method, sale.payment.tenderedPaise, sale.payment.changePaise, sale.testBill, sale.createdAt]);
-  for (const line of sale.lines) {
-    await tx.query(`INSERT INTO sale_line (sale_id, line_no, sku, name, quantity, unit_price_paise, price_version, hsn_code, gst_rate_bp, discount_paise,
-      taxable_paise, cgst_paise, sgst_paise, amount_paise, cost_paise, phones) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-    [sale.saleId, line.lineNo, line.sku, line.name, line.quantity, line.unitPricePaise, line.priceVersion, line.hsnCode, line.gstRateBp, line.discountPaise,
-      line.taxablePaise, line.cgstPaise, line.sgstPaise, line.amountPaise, line.costPaise, line.phones === null ? null : JSON.stringify(line.phones)]);
+  const context: ApplyContext = { tx, operationId: operation.operationId, branchId: device.branch_id, deviceId, anomalies: [] };
+  await (appliers[type] as (context: ApplyContext, fields: unknown) => Promise<void>)(context, parsed.data);
+  // The counter already committed these facts, so they are recorded and flagged for reconciliation (D1).
+  for (const anomaly of context.anomalies) {
+    await tx.query(`INSERT INTO sync_issue (device_id, operation_id, sequence, kind, cause, detail, payload, created_at) VALUES ($1, $2, $3, 'anomaly', $4, $5, $6, $7)`,
+      [deviceId, operation.operationId, head.data.sequence, anomaly.cause, anomaly.detail, retained(operation), now]);
   }
-  if (reused) {
-    await tx.query(`INSERT INTO sync_issue (device_id, operation_id, sequence, kind, cause, detail, payload, created_at) VALUES ($1, $2, $3, 'anomaly', 'invoice_number_reused', $4, $5, $6)`,
-      [deviceId, operation.operationId, head.data.sequence, `Invoice ${sale.invoiceNumber} was already received for this branch`, retained(operation), now]);
-  }
+  const status = context.anomalies.length > 0 ? 'flagged' : 'applied';
   await tx.query('INSERT INTO sync_operation (operation_id, device_id, sequence, type, schema_version, payload_hash, status, received_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
-    [operation.operationId, deviceId, head.data.sequence, head.data.type, head.data.schemaVersion, hash, status, now]);
+    [operation.operationId, deviceId, head.data.sequence, type, head.data.schemaVersion, hash, status, now]);
   await tx.query('UPDATE device SET last_sequence = $2 WHERE id = $1', [deviceId, head.data.sequence]);
-  return reused ? { outcome: 'flagged', reason: 'invoice_number_reused' } : { outcome: 'applied' };
+  return context.anomalies.length > 0 ? { outcome: 'flagged', anomalies: context.anomalies } : { outcome: 'applied' };
 }
 
 /** One open integrity issue per pause: a retried bad operation does not open another. */
@@ -190,4 +166,41 @@ async function recordIntegrityIssue(tx: SqlRunner, deviceId: string, operation: 
     [deviceId, operation.operationId, storedSequence, error.reason, error.message, retained(operation), now]);
   await tx.query('UPDATE device SET paused_at = $2 WHERE id = $1', [deviceId, now]);
   return true;
+}
+
+export interface IssueView {
+  id: string;
+  deviceId: string;
+  operationId: string;
+  sequence: number | null;
+  kind: 'integrity' | 'anomaly';
+  cause: string;
+  detail: string;
+  createdAt: Date;
+}
+
+/** Open reconciliation issues, oldest first. Integrity issues are the ones holding a counter's queue. */
+export async function listOpenIssues(db: SqlRunner): Promise<IssueView[]> {
+  const { rows } = await db.query<{ id: string; device_id: string; operation_id: string; sequence: number | null; kind: 'integrity' | 'anomaly'; cause: string; detail: string; created_at: Date }>(
+    "SELECT id, device_id, operation_id, sequence, kind, cause, detail, created_at FROM sync_issue WHERE status = 'open' ORDER BY created_at, device_id, sequence, cause");
+  return rows.map(row => ({ id: row.id, deviceId: row.device_id, operationId: row.operation_id, sequence: row.sequence, kind: row.kind, cause: row.cause, detail: row.detail, createdAt: row.created_at }));
+}
+
+/**
+ * Closes an issue with who resolved it and why. Resolving an integrity issue resumes that counter's queue: the counter
+ * resends the held operation, which applies if the cause is gone (e.g. a type this server now accepts) or pauses again.
+ * shortcut: there is no "skip this counter operation" yet; the counter only acknowledges applied or flagged, so a skipped
+ * operation would be resent forever. Needs a new outcome and a counter change.
+ */
+export async function resolveIssue(db: SyncDatabase, issueId: string, resolution: { by: string; reason: string; now: Date }): Promise<{ deviceId: string; resumed: boolean }> {
+  if (!resolution.by.trim() || !resolution.reason.trim()) throw new Error('Say who is resolving the issue and why');
+  return db.transaction(async tx => {
+    const [issue] = (await tx.query<{ device_id: string; kind: string; status: string }>('SELECT device_id, kind, status FROM sync_issue WHERE id = $1 FOR UPDATE', [issueId])).rows;
+    if (!issue) throw new Error(`No issue ${issueId}`);
+    if (issue.status !== 'open') throw new Error(`Issue ${issueId} is already ${issue.status}`);
+    await tx.query("UPDATE sync_issue SET status = 'resolved', resolved_at = $2, resolved_by = $3, resolution = $4 WHERE id = $1", [issueId, resolution.now, resolution.by.trim(), resolution.reason.trim()]);
+    const resumed = issue.kind === 'integrity'
+      && (await tx.query('UPDATE device SET paused_at = NULL WHERE id = $1 AND paused_at IS NOT NULL RETURNING id', [issue.device_id])).rows.length > 0;
+    return { deviceId: issue.device_id, resumed };
+  });
 }

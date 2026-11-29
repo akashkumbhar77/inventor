@@ -19,8 +19,9 @@ const host = process.env.SYNC_HOST ?? '127.0.0.1';
 const pool = new pg.Pool({ connectionString: databaseUrl, max: 10, connectionTimeoutMillis: 5000, application_name: 'stockroom-sync' });
 
 try {
-  const { rows } = await pool.query<{ ready: string | null }>("SELECT to_regclass('sync_operation') AS ready");
-  if (rows[0]?.ready === null) {
+  // shortcut: checks one table from the first and the newest migration; add the newest table here with each migration.
+  const { rows } = await pool.query<{ first: string | null; newest: string | null }>("SELECT to_regclass('sync_operation') AS first, to_regclass('inventory_movement') AS newest");
+  if (rows[0]?.first === null || rows[0]?.newest === null) {
     logger.fatal?.('startup.schema_missing', { hint: 'Apply the reviewed migration: npx prisma migrate deploy' });
     process.exit(1);
   }
