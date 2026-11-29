@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { createEmailAlerts, msUntilNextSummary, type Alerts } from './alerts.js';
 import { createPostgresDatabase } from './postgres.js';
 import { createJsonLogger, createSyncServer } from './server.js';
 
@@ -32,14 +33,37 @@ try {
   process.exit(1);
 }
 
-const application = await createSyncServer({ db: createPostgresDatabase(pool, logger), logger });
+const db = createPostgresDatabase(pool, logger);
+// Owner alerts by email (D2). Without these settings the server still syncs, and says so in the log.
+const alertSettings = { BREVOAPIKEY: process.env.BREVOAPIKEY, BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL, OWNER_ALERT_EMAIL: process.env.OWNER_ALERT_EMAIL };
+const missingAlertSettings = Object.entries(alertSettings).filter(([, value]) => !value).map(([name]) => name);
+let alerts: Alerts | undefined;
+let summaryTimer: NodeJS.Timeout | undefined;
+if (missingAlertSettings.length > 0) {
+  logger.warn('alerts.disabled', { missing: missingAlertSettings });
+} else {
+  alerts = createEmailAlerts({
+    email: { apiKey: alertSettings.BREVOAPIKEY!, senderEmail: alertSettings.BREVO_SENDER_EMAIL!, senderName: 'Stockroom sync' },
+    ownerEmail: alertSettings.OWNER_ALERT_EMAIL!, db, logger,
+  });
+  // shortcut: the 09:00 India-time summary is skipped if the server is down at 09:00; a missed day is caught by the next one.
+  const scheduleSummary = () => {
+    summaryTimer = setTimeout(() => {
+      void alerts!.dailySummary().catch(error => logger.error('alert.summary_failed', error)).finally(scheduleSummary);
+    }, msUntilNextSummary(new Date()));
+  };
+  scheduleSummary();
+  logger.log('alerts.enabled', { channel: 'email', dailySummaryAt: '09:00 IST' });
+}
+const application = await createSyncServer({ db, logger, alerts });
 await application.listen(port, host);
 logger.log('startup.listening', { url: await application.getUrl() });
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
     logger.log('shutdown.started', { signal });
-    void application.close().then(() => pool.end()).then(() => {
+    clearTimeout(summaryTimer);
+    void application.close().then(() => alerts?.settled()).then(() => pool.end()).then(() => {
       logger.log('shutdown.complete');
       process.exit(0);
     }, error => {

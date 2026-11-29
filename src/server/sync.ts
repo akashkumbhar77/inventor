@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { LoggerService } from '@nestjs/common';
+import type { Alerts } from './alerts.js';
 import { appliers, isSupportedType, schemas, type Anomaly, type ApplyContext } from './apply.js';
 import { z } from 'zod';
 
@@ -73,6 +74,8 @@ export const hashDeviceSecret = (secret: string): Buffer => sha256(secret);
  */
 export async function pushOperations(db: SyncDatabase, request: {
   deviceId: string; secret: string; operations: z.infer<typeof pushSchema>['operations']; now: Date; logger: LoggerService; requestId: string;
+  /** Told once per pause (D2: the owner is alerted). */
+  alerts?: Pick<Alerts, 'paused'>;
 }): Promise<PushResult> {
   const { deviceId, operations, now, logger, requestId } = request;
   let current: Operation | undefined;
@@ -90,8 +93,9 @@ export async function pushOperations(db: SyncDatabase, request: {
       } catch (error) {
         if (!(error instanceof IntegrityError)) throw error;
         // Separate transaction: the failed apply rolled back, but the issue and the pause must persist.
-        const issueOpened = await db.transaction(tx => recordIntegrityIssue(tx, deviceId, operation, error, now));
-        logger.warn('sync.queue_paused', { ...fields, cause: error.reason, detail: error.message, issueOpened });
+        const opened = await db.transaction(tx => recordIntegrityIssue(tx, deviceId, operation, error, now));
+        logger.warn('sync.queue_paused', { ...fields, cause: error.reason, detail: error.message, issueOpened: opened !== null, issueId: opened?.issueId });
+        if (opened) request.alerts?.paused({ ...opened, deviceId, cause: error.reason, detail: error.message, requestId });
         result = { outcome: 'paused' };
       }
       if (result.anomalies) logger.warn('sync.operation_flagged', { ...fields, causes: result.anomalies.map(anomaly => anomaly.cause), details: result.anomalies.map(anomaly => anomaly.detail) });
@@ -157,15 +161,15 @@ async function applyOperation(tx: SqlRunner, deviceId: string, operation: Operat
 }
 
 /** One open integrity issue per pause: a retried bad operation does not open another. */
-async function recordIntegrityIssue(tx: SqlRunner, deviceId: string, operation: Operation, error: IntegrityError, now: Date): Promise<boolean> {
-  const [device] = (await tx.query<{ paused_at: Date | null }>('SELECT paused_at FROM device WHERE id = $1 FOR UPDATE', [deviceId])).rows;
-  if (!device || device.paused_at !== null) return false;
+async function recordIntegrityIssue(tx: SqlRunner, deviceId: string, operation: Operation, error: IntegrityError, now: Date): Promise<{ issueId: string; branchId: string; sequence: number | null } | null> {
+  const [device] = (await tx.query<{ paused_at: Date | null; branch_id: string }>('SELECT paused_at, branch_id FROM device WHERE id = $1 FOR UPDATE', [deviceId])).rows;
+  if (!device || device.paused_at !== null) return null;
   const { sequence } = operation;
   const storedSequence = typeof sequence === 'number' && Number.isInteger(sequence) && sequence > 0 && sequence < 2 ** 31 ? sequence : null;
-  await tx.query(`INSERT INTO sync_issue (device_id, operation_id, sequence, kind, cause, detail, payload, created_at) VALUES ($1, $2, $3, 'integrity', $4, $5, $6, $7)`,
-    [deviceId, operation.operationId, storedSequence, error.reason, error.message, retained(operation), now]);
+  const [issue] = (await tx.query<{ id: string }>(`INSERT INTO sync_issue (device_id, operation_id, sequence, kind, cause, detail, payload, created_at) VALUES ($1, $2, $3, 'integrity', $4, $5, $6, $7) RETURNING id`,
+    [deviceId, operation.operationId, storedSequence, error.reason, error.message, retained(operation), now])).rows;
   await tx.query('UPDATE device SET paused_at = $2 WHERE id = $1', [deviceId, now]);
-  return true;
+  return { issueId: issue!.id, branchId: device.branch_id, sequence: storedSequence };
 }
 
 export interface IssueView {

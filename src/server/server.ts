@@ -6,6 +6,7 @@ import {
   type INestApplication, type LoggerService,
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { Alerts } from './alerts.js';
 import { authenticateDevice, DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
 
 type TracedRequest = IncomingMessage & { requestId: string };
@@ -16,7 +17,7 @@ export const createJsonLogger = (): LoggerService => new ConsoleLogger('sync', {
 });
 
 /** Central sync API, slice 1: counters push their outbox. TLS terminates in front of this service (slice 7). */
-export async function createSyncServer(options: { db: SyncDatabase; logger?: LoggerService; now?: () => Date }): Promise<INestApplication> {
+export async function createSyncServer(options: { db: SyncDatabase; logger?: LoggerService; now?: () => Date; alerts?: Pick<Alerts, 'paused'> }): Promise<INestApplication> {
   const now = options.now ?? (() => new Date());
   const logger = options.logger ?? createJsonLogger();
 
@@ -61,7 +62,7 @@ export async function createSyncServer(options: { db: SyncDatabase; logger?: Log
         throw new BadRequestException({ code: 'SYNC_INVALID', message: 'Send 1 to 50 operations, each with an operationId.', requestId });
       }
       try {
-        return await pushOperations(options.db, { deviceId, secret, operations: parsed.data.operations, now: now(), logger, requestId });
+        return await pushOperations(options.db, { deviceId, secret, operations: parsed.data.operations, now: now(), logger, requestId, alerts: options.alerts });
       } catch (error) {
         if (error instanceof DeviceAuthError) refused(requestId, deviceId, error);
         // Already logged with its stack by pushOperations; the counter gets the ID to quote.

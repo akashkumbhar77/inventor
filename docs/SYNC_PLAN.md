@@ -15,7 +15,7 @@
 | # | Decision | Recommendation | Needed before |
 | --- | --- | --- | --- |
 | D1 | When the server cannot accept an operation, does that counter's queue stop, or is the operation recorded as rejected and the queue moves on? | **Decided 2026-11-29:** split by cause (see §4.3). Integrity failures **pause** the queue. Business anomalies are **accepted and flagged** for reconciliation. | Slice 1 |
-| D2 | Who is alerted about, and resolves, sync problems? Currently Unknown in business decisions §5. | The owner, in the owner web app, with a daily summary. Interim (slice 3): server commands `sync:issues` and `sync:resolve`, run by whoever operates the server. | Slice 3 (interim built); final before slice 5 |
+| D2 | Who is alerted about, and resolves, sync problems? | **Decided 2026-11-29: the owner is alerted by email and may resolve every sync issue.** Built: an email when a counter pauses, and a 09:00 (India time) summary while any issue is open. Interim (slice 3): server commands `sync:issues` and `sync:resolve`. | Done (slice 3) |
 | D3 | After a counter is restored from backup, does it re-enrol as a new device or resume its old identity? | Re-enrol as a **new device** (§4.5). The counter bills only after it has checked in online. | Slice 4 |
 | D4 | Test-mode bills already on the branch laptops: sync them, sync them flagged, or discard them at go-live? | **Decided 2026-11-29:** sync them, **marked as test** (`test_bill`, not a reconciliation flag), and exclude them from reports. Wipe the counters before go-live. | Slice 1 |
 | D5 | Hosting provider and region. AWS Mumbai is a candidate only ([tech stack](TECH_STACK.md) §1). | An India-region managed PostgreSQL with point-in-time recovery. Choose after cost, security and legal review. | Slice 7, and before any real data |
@@ -237,6 +237,15 @@ Built, on branch `feature/sync-slice-3`. Migration `20261129120000_sync_slice_3`
 
   It passed on 2026-11-29 on a throwaway schema with both migrations.
 
+Owner alerts (D2), in `src/server/alerts.ts`:
+- **When a counter pauses**, the owner gets one email: the counter, branch, reason, change number, issue ID, server log reference, and the exact `sync:resolve` command. Retries don't send it again.
+- **At 09:00 India time**, a summary of every open issue is sent, and only when at least one is open.
+- **Settings:** `BREVOAPIKEY`, `BREVO_SENDER_EMAIL` and `OWNER_ALERT_EMAIL` in the server's environment. Without them the server still syncs and logs `alerts.disabled` with the missing names.
+- **Logging:** each send is logged as `alert.sent` or `alert.failed`. A failed email never affects sync. The owner's address and customer details are never logged or emailed.
+- **Limits:**
+  - Flagged anomalies appear only in the daily summary, not as instant emails.
+  - The summary is skipped if the server is down at 09:00.
+
 Known limits:
 - Products created by the development seed (`counter:dev`) were never announced to the server, so their sales are flagged as unknown products. That's correct, but noisy in development.
 - Stock value, the owner's screen for issues, and alerts (D2) are still to come (slice 5).
@@ -247,7 +256,7 @@ Known limits:
 
   Their earlier test bills will sync as test bills (D4).
 
-  Their queued changes match what the server expects **only if the laptops were built from commit `94cd06e` or later**; the counter's payload code hasn't changed since. A laptop built from an older commit could pause on its first sync, flagged as `malformed_operation`.
+  The laptops have no test build installed yet (confirmed 2026-11-29), so they will get a fresh build from the current code and their queues will match what the server expects.
 
 ## 6. Guardrails and Blockers That Still Apply
 

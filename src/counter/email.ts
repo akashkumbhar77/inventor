@@ -14,7 +14,11 @@ export interface BillEmail {
 
 export const isEmail = (value: string): boolean => value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 
-export async function sendBillEmail(config: EmailConfig, email: BillEmail & { pdf: Buffer }, fetchFn: typeof fetch = fetch): Promise<void> {
+export const sendBillEmail = (config: EmailConfig, email: BillEmail & { pdf: Buffer }, fetchFn: typeof fetch = fetch): Promise<void> =>
+  sendEmail(config, { to: email.to, subject: email.subject, text: email.text, attachment: { name: email.fileName, content: email.pdf } }, fetchFn);
+
+/** Any plain-text email through Brevo, with an optional attachment. */
+export async function sendEmail(config: EmailConfig, email: { to: string; subject: string; text: string; attachment?: { name: string; content: Buffer } }, fetchFn: typeof fetch = fetch): Promise<void> {
   if (!isEmail(email.to)) throw new Error('Enter a valid email address');
   let response: Response;
   try {
@@ -26,7 +30,7 @@ export async function sendBillEmail(config: EmailConfig, email: BillEmail & { pd
         to: [{ email: email.to }],
         subject: email.subject,
         textContent: email.text,
-        attachment: [{ name: email.fileName, content: email.pdf.toString('base64') }],
+        ...(email.attachment ? { attachment: [{ name: email.attachment.name, content: email.attachment.content.toString('base64') }] } : {}),
       }),
       signal: AbortSignal.timeout(20_000),
     });
