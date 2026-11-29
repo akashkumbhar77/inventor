@@ -20,6 +20,18 @@ const popularity: Record<DemoProduct['icon'], number> = { accessory: 6, audio: 4
  * for both branches. It is sample data for charts and questions only: it does not
  * change stock, cannot be returned against and never contains customer details.
  */
+// Fictional footfall, 10 am to 8 pm: a lunchtime bump, a quiet mid-afternoon and a busy evening.
+const hourWeights: [hour: number, weight: number][] = [[10, 2], [11, 4], [12, 6], [13, 5], [14, 2], [15, 3], [16, 5], [17, 8], [18, 10], [19, 7]];
+const totalHourWeight = hourWeights.reduce((sum, [, weight]) => sum + weight, 0);
+function sampleHour(roll: number): number {
+  let left = roll * totalHourWeight;
+  for (const [hour, weight] of hourWeights) {
+    left -= weight;
+    if (left < 0) return hour;
+  }
+  return 19;
+}
+
 export function generateSampleHistory(catalog: readonly DemoProduct[], now: Date, days = 30, seed = 2026): DemoSale[] {
   const random = seeded(seed);
   const pick = () => {
@@ -49,7 +61,7 @@ export function generateSampleHistory(catalog: readonly DemoProduct[], now: Date
           lines.set(product.sku, { sku: product.sku, name: product.name, detail: product.detail, category: product.category, quantity: total, unitPricePaise: product.pricePaise, discountPaise: 0, lineTotalPaise: product.pricePaise * total });
         }
         counters[branch] += 1;
-        const issued = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 10 + Math.floor(random() * 10), Math.floor(random() * 60));
+        const issued = new Date(day.getFullYear(), day.getMonth(), day.getDate(), sampleHour(random()), Math.floor(random() * 60));
         const saleLines = [...lines.values()];
         sales.push({
           checkoutId: `sample-${branch}-${counters[branch]}`,

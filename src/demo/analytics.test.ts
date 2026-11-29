@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dailySales, inventory, ownerOverview, periodRange, salesByCategory, salesSummary, topProducts } from './analytics.js';
+import { busyHours, dailySales, inventory, ownerOverview, periodRange, salesByCategory, salesSummary, topProducts } from './analytics.js';
 import { sampleCatalog } from './catalog.js';
 import { generateSampleHistory } from './history.js';
 import type { DemoSale } from './store.js';
@@ -85,5 +85,38 @@ describe('owner overview', () => {
     const overview = ownerOverview(sales, 'both', 'last_30_days', now);
     expect(overview.daily).toHaveLength(30);
     expect(overview.daily[29]).toEqual({ date: '2026-11-24', branchAPaise: 3000, branchBPaise: 50000, branchABills: 1, branchBBills: 1 });
+  });
+});
+
+describe('busy hours', () => {
+  // 24 Nov 2026 is a Tuesday; 21 Nov a Saturday.
+  const at = (day: number, hour: number, branch: 'branch-a' | 'branch-b' = 'branch-a', id = ''): DemoSale => ({ ...sale(day, branch, `S${hour}${id}`, 1, 1000), checkoutId: `${day}-${hour}-${branch}${id}`, issuedAt: new Date(2026, 10, day, hour, 30).toISOString() });
+
+  it('counts bills per Monday-first weekday and hour, over the hours that had sales', () => {
+    const sales = [at(21, 18), at(21, 18, 'branch-a', 'b'), at(14, 18), at(24, 11), at(24, 14), at(21, 19, 'branch-b'), at(-10, 9)];
+    const result = busyHours(sales, 'branch-a', now);
+    // The 21 October sale (day -10) is outside the 28 days; Branch B is excluded.
+    expect(result.hours).toEqual([11, 12, 13, 14, 15, 16, 17, 18]);
+    expect(result.bills[5]![7]).toBe(3);
+    expect(result.bills[1]![0]).toBe(1);
+    expect(result.bills.flat().reduce((sum, count) => sum + count, 0)).toBe(5);
+    expect(result.busiestHour).toEqual({ hour: 18, bills: 3 });
+    // 12–1 pm is the first hour with no bills on any day.
+    expect(result.quietestHour).toEqual({ hour: 12, bills: 0 });
+    expect(result.busiestDay).toEqual({ weekday: 5, bills: 3 });
+  });
+
+  it('is empty when the branch has no sales', () => {
+    expect(busyHours([], 'branch-a', now)).toMatchObject({ hours: [], busiestHour: null, quietestHour: null, busiestDay: null });
+  });
+
+  it('gives the sample history an evening peak to show', () => {
+    const result = busyHours(generateSampleHistory(sampleCatalog, now), 'branch-a', now);
+    const byHour = result.hours.map((_, index) => result.bills.reduce((sum, row) => sum + row[index]!, 0));
+    expect(result.hours).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    expect(result.busiestHour!.hour).toBeGreaterThanOrEqual(17);
+    expect(result.busiestHour!.bills).toBe(Math.max(...byHour));
+    // Weekends get more bills in the sample.
+    expect([5, 6]).toContain(result.busiestDay!.weekday);
   });
 });
