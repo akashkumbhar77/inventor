@@ -1,0 +1,113 @@
+// Central service schema, sync slice 1 (docs/SYNC_PLAN.md). Migrations are generated from this file
+// with `prisma migrate diff` and are NOT applied anywhere without human review (AGENTS.md).
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// A registered branch counter. Enrolment codes come in slice 4; until then devices are seeded.
+model Device {
+  id           String    @id
+  branchId     String    @map("branch_id")
+  /// SHA-256 of a random device secret; the secret itself is never stored.
+  secretHash   Bytes     @map("secret_hash")
+  lastSequence Int       @default(0) @map("last_sequence")
+  /// Set when an integrity failure stops this counter's queue (D1). Cleared only by an audited resolution.
+  pausedAt     DateTime? @map("paused_at") @db.Timestamptz(3)
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(3)
+  enrolledAt   DateTime  @default(now()) @map("enrolled_at") @db.Timestamptz(3)
+
+  operations SyncOperation[]
+  issues     SyncIssue[]
+
+  @@map("device")
+}
+
+/// The inbox: one row per accepted operation. Only a hash of the payload is kept (D6: personal data stays on the counter until reviewed).
+model SyncOperation {
+  operationId   String   @id @map("operation_id")
+  deviceId      String   @map("device_id")
+  sequence      Int
+  type          String
+  schemaVersion Int      @map("schema_version")
+  payloadHash   Bytes    @map("payload_hash")
+  /// applied | flagged
+  status        String
+  receivedAt    DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  device Device @relation(fields: [deviceId], references: [id])
+
+  @@unique([deviceId, sequence])
+  @@map("sync_operation")
+}
+
+/// Reconciliation queue. Integrity failures pause the device; business anomalies are accepted and flagged (D1).
+model SyncIssue {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  deviceId    String    @map("device_id")
+  operationId String    @map("operation_id")
+  sequence    Int?
+  /// integrity | anomaly
+  kind        String
+  cause       String
+  detail      String
+  /// The operation as received, retained for reconciliation. Fictional data only until D5 and D6 are settled.
+  payload     Json
+  /// open | resolved
+  status      String    @default("open")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  resolvedAt  DateTime? @map("resolved_at") @db.Timestamptz(3)
+
+  device Device @relation(fields: [deviceId], references: [id])
+
+  @@index([deviceId, status])
+  @@map("sync_issue")
+}
+
+model Sale {
+  id            String   @id
+  operationId   String   @unique @map("operation_id")
+  branchId      String   @map("branch_id")
+  deviceId      String   @map("device_id")
+  userId        String   @map("user_id")
+  checkoutId    String   @map("checkout_id")
+  invoiceNumber String   @map("invoice_number")
+  totalPaise    BigInt   @map("total_paise")
+  paymentMethod String   @map("payment_method")
+  tenderedPaise BigInt?  @map("tendered_paise")
+  changePaise   BigInt   @map("change_paise")
+  /// D4: test-mode bills sync and are kept, but reports must exclude them.
+  testBill      Boolean  @map("test_bill")
+  createdAt     DateTime @map("created_at") @db.Timestamptz(3)
+
+  lines SaleLine[]
+
+  // Not unique: a reused number is recorded and flagged (D1), and test bills reuse numbers after the go-live wipe (D4).
+  @@index([branchId, invoiceNumber])
+  @@map("sale")
+}
+
+/// SKUs are branch-scoped text until products sync (slice 3), so there is no product foreign key yet.
+model SaleLine {
+  saleId          String  @map("sale_id")
+  lineNo          Int     @map("line_no")
+  sku             String
+  name            String
+  quantity        Int
+  unitPricePaise  BigInt  @map("unit_price_paise")
+  priceVersion    Int     @map("price_version")
+  hsnCode         String  @map("hsn_code")
+  gstRateBp       Int     @map("gst_rate_bp")
+  discountPaise   BigInt  @map("discount_paise")
+  taxablePaise    BigInt  @map("taxable_paise")
+  cgstPaise       BigInt  @map("cgst_paise")
+  sgstPaise       BigInt  @map("sgst_paise")
+  amountPaise     BigInt  @map("amount_paise")
+  costPaise       BigInt? @map("cost_paise")
+  phones          Json?
+
+  sale Sale @relation(fields: [saleId], references: [id])
+
+  @@id([saleId, lineNo])
+  @@map("sale_line")
+}

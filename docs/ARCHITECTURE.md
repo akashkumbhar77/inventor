@@ -45,7 +45,7 @@ The selected direction is React and TypeScript for the UI, Electron for the inst
 3. Give each operation a UUID or ULID, branch ID, device ID, monotonic device sequence, schema version and recorded timestamp. Device sequence, not wall-clock order, controls per-device ordering.
 4. On reconnect, send pending operations in sequence over authenticated HTTPS. Retry transient failures with bounded exponential backoff; retain the queue through restarts.
 5. In one central transaction validate branch/device authority, expected sequence and schema; persist deduplication and apply the business effect. A duplicate operation ID returns its prior outcome without applying the effect again.
-6. Persist acknowledgement and cursor locally. Reject gaps and invalid operations visibly; never discard rejected work or silently overwrite finalized sales. An authorized reconciliation workflow records the reason and resolution.
+6. Persist acknowledgement and cursor locally. Reject gaps and invalid operations visibly by pausing that device's queue; accept and flag business anomalies in work the counter already committed (decided 2026-11-29, [sync plan](SYNC_PLAN.md) §4.3). Never discard rejected work or silently overwrite finalized sales. An authorized reconciliation workflow records the reason and resolution.
 
 Clock skew and unsupported versions are observable. The operator sees last successful sync, pending count and failures. Reconciliation is a business process, not automatic last-write-wins replacement.
 

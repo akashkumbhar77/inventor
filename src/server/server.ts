@@ -1,0 +1,77 @@
+import 'reflect-metadata';
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  BadRequestException, Body, ConsoleLogger, Controller, Headers, HttpCode, InternalServerErrorException, Module, Post, Req, UnauthorizedException,
+  type INestApplication, type LoggerService,
+} from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
+
+type TracedRequest = IncomingMessage & { requestId: string };
+
+/** One JSON object per line on stdout. Secrets and personal data are masked even if a caller passes them by mistake. */
+export const createJsonLogger = (): LoggerService => new ConsoleLogger('sync', {
+  json: true, flattenParams: true, redact: ['authorization', 'secret', 'customer', 'mobile', 'email', 'pin'],
+});
+
+/** Central sync API, slice 1: counters push their outbox. TLS terminates in front of this service (slice 7). */
+export async function createSyncServer(options: { db: SyncDatabase; logger?: LoggerService; now?: () => Date }): Promise<INestApplication> {
+  const now = options.now ?? (() => new Date());
+  const logger = options.logger ?? createJsonLogger();
+
+  @Controller('sync/v1')
+  class SyncController {
+    @Post('operations')
+    @HttpCode(200)
+    async push(@Req() request: TracedRequest, @Headers('x-device-id') deviceId: string | undefined, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+      const { requestId } = request;
+      const secret = /^Bearer (\S+)$/.exec(authorization ?? '')?.[1];
+      if (!deviceId || !secret) {
+        logger.warn('sync.auth_refused', { requestId, deviceId, reason: 'missing_credentials' });
+        throw new UnauthorizedException({ code: 'DEVICE_UNAUTHENTICATED', requestId });
+      }
+      const parsed = pushSchema.safeParse(body);
+      if (!parsed.success) {
+        logger.warn('sync.request_invalid', { requestId, deviceId, issues: parsed.error.issues.slice(0, 5).map(issue => `${issue.path.join('.')}: ${issue.message}`) });
+        throw new BadRequestException({ code: 'SYNC_INVALID', message: 'Send 1 to 50 operations, each with an operationId.', requestId });
+      }
+      try {
+        return await pushOperations(options.db, { deviceId, secret, operations: parsed.data.operations, now: now(), logger, requestId });
+      } catch (error) {
+        if (error instanceof DeviceAuthError) {
+          logger.warn('sync.auth_refused', { requestId, deviceId, reason: error.message });
+          throw new UnauthorizedException({ code: 'DEVICE_UNAUTHENTICATED', requestId });
+        }
+        // Already logged with its stack by pushOperations; the counter gets the ID to quote.
+        throw new InternalServerErrorException({ code: 'SYNC_FAILED', message: 'The server could not record this batch. It will be retried.', requestId });
+      }
+    }
+  }
+
+  @Module({ controllers: [SyncController] })
+  class SyncModule {}
+
+  const application = await NestFactory.create(SyncModule, { logger, bodyParser: false });
+  // Runs before body parsing, so malformed or oversized bodies are logged with their request ID too.
+  application.use((request: TracedRequest, response: ServerResponse, next: () => void) => {
+    const supplied = request.headers['x-request-id'];
+    request.requestId = typeof supplied === 'string' && /^[\w-]{1,64}$/.test(supplied) ? supplied : randomUUID();
+    response.setHeader('x-request-id', request.requestId);
+    const started = performance.now();
+    // 'close' also fires when the counter disconnects mid-request, which 'finish' would miss.
+    response.on('close', () => {
+      const fields = {
+        requestId: request.requestId, method: request.method, path: request.url, status: response.statusCode, completed: response.writableFinished,
+        durationMs: Math.round(performance.now() - started), deviceId: request.headers['x-device-id'], remoteAddress: request.socket.remoteAddress,
+      };
+      if (response.statusCode >= 500 || !response.writableFinished) logger.error('http.request', fields);
+      else if (response.statusCode >= 400) logger.warn('http.request', fields);
+      else logger.log('http.request', fields);
+    });
+    next();
+  });
+  // 50 sales with many lines can exceed Express's 100 KB default.
+  (application as INestApplication & { useBodyParser(type: 'json', options: { limit: string }): void }).useBodyParser('json', { limit: '1mb' });
+  return application;
+}

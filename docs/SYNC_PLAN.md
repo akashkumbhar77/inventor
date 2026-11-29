@@ -1,0 +1,195 @@
+# Central Server and Sync Plan
+
+**Status:** Proposed plan for review, 2026-11-29. D1 and D4 are decided ([business decisions](BUSINESS_DECISIONS.md) §7). Slice 1's push endpoint, schema and unapplied migration exist (§5.1); nothing is deployed and no migration has been applied. Other items marked **Decide** need an owner or requester answer before the slice that depends on them.
+
+## Summary
+
+- Build a NestJS + PostgreSQL (Prisma) central service that **receives the counters' outbox operations exactly once**, keeps consolidated branch records, and sends catalog, staff and commands back down. This follows [architecture](ARCHITECTURE.md) §3 and [database design](DATABASE_DESIGN.md) §4. It does not change them.
+- Each counter stays the **only writer of its branch stock**. The server records what counters report; it never edits a counter's stock directly.
+- The server's core apply step starts from the proven spike `spikes/offline-sale/sync.ts` (`applySyncedSale`). That spike already deduplicates by operation ID, detects conflicting payloads and enforces `sequence = last + 1`, all in one transaction.
+- Delivery is in 7 thin slices. Slice 1 runs only against the local development PostgreSQL (fictional data, [business decisions](BUSINESS_DECISIONS.md) §7). It proves scenario A: an offline sale, restart and duplicate replay land once.
+- **Three design questions decide whether sync is safe:** what a rejected operation does to the queue, what happens after a counter restore, and how to adopt the counters already installed. Each is answered below with a recommendation, and each is marked **Decide**.
+
+## Decisions Needed
+
+| # | Decision | Recommendation | Needed before |
+| --- | --- | --- | --- |
+| D1 | When the server cannot accept an operation, does that counter's queue stop, or is the operation recorded as rejected and the queue moves on? | **Decided 2026-11-29:** split by cause (see §4.3). Integrity failures **pause** the queue. Business anomalies are **accepted and flagged** for reconciliation. | Slice 1 |
+| D2 | Who is alerted about, and resolves, sync problems? Currently Unknown in business decisions §5. | The owner, in the owner web app, with a daily summary. | Slice 3 |
+| D3 | After a counter is restored from backup, does it re-enrol as a new device or resume its old identity? | Re-enrol as a **new device** (§4.5). The counter bills only after it has checked in online. | Slice 4 |
+| D4 | Test-mode bills already on the branch laptops: sync them, sync them flagged, or discard them at go-live? | **Decided 2026-11-29:** sync them, **marked as test** (`test_bill`, not a reconciliation flag), and exclude them from reports. Wipe the counters before go-live. | Slice 1 |
+| D5 | Hosting provider and region. AWS Mumbai is a candidate only ([tech stack](TECH_STACK.md) §1). | An India-region managed PostgreSQL with point-in-time recovery. Choose after cost, security and legal review. | Slice 7, and before any real data |
+| D6 | May consented customer mobiles in `sale.completed` leave the counter? | Yes, only after DPDP review and D5. Until then, sync only fictional or test data. | Before real customers |
+| D7 | Merging the same product added at both branches (`A-000001` and `B-000004` with the same box barcode). | The server **proposes** merges by barcode; the owner confirms each one. Nothing merges automatically. | Slice 4 |
+| D8 | Owner sign-in to the web app. | Email + password with a second factor (authenticator app). PINs stay counter-only. | Slice 5 |
+| D9 | When a new price version on the central catalog takes effect on counters. | At the next sync, and never in the middle of a cart. A sale on an older version is already refused locally. | Slice 4 |
+
+## 1. Starting Point
+
+| Exists | Not yet |
+| --- | --- |
+| The counter's SQLite stores sales, the movement ledger, audit and an **outbox written in the same transaction**. Each operation carries `operationId`, `type`, `schemaVersion: 1`, `deviceId`, `branchId`, `sequence`, `userId` and `createdAt`. Acknowledgement goes in `outbox.acknowledged_at`. | Any central server, PostgreSQL schema, or code that sends the outbox. |
+| The counter sets itself up on first run (branch A or B, plus the owner). This is a temporary stand-in for server provisioning. | Device enrolment, device credentials, and staff, catalog or revocation downloads. |
+| A sync spike: an idempotent, ordered, atomic apply into a test database. | Transfers on the counter. Owner web access to real data. |
+| The demo API (in-memory, fictional) serves Insights, the assistant and voice. | Moving those features onto the central data. |
+
+Outbox types already on the test laptops (wire format `schemaVersion: 1`). These must stay readable:
+
+| Type | Written by | Payload beyond the common fields | Central effect |
+| --- | --- | --- | --- |
+| `sale.completed` | `src/counter/sale.ts` | `saleId`, `invoiceNumber`, `checkoutId`, `lines` (snapshots, GST, cost, IMEIs), `totalPaise`, `testBill`, `customer`, `payment` | Sale and lines, movements, balance projection, serial units sold. Unique per invoice number. |
+| `product.created` | `src/counter/stock.ts` | `sku`, `name`, `pricePaise`, `gstRateBp`, `hsnCode`, `barcode`, `openingQuantity`, `costPaise`, `serialTracked`, `imeisPerUnit` | Branch-scoped product. Opening stock movement. Merge proposal if the barcode is known elsewhere (D7). |
+| `barcode.linked` | `stock.ts` | `sku`, `barcode` | Barcode alias. Merge proposal if the barcode is known elsewhere. |
+| `stock.received` | `stock.ts` | `receiptId`, `reference`, `lines` | Receipt, movements, cost and value, serial units in stock. |
+| `stock.adjusted` | `stock.ts` | `adjustmentId`, `sku`, `quantity`, `reason`, `note`, `costPaise`, `removeImeis`, `restoreImeis` | Adjustment, movement, serial unit status. |
+| `product.updated` | `stock.ts` | `sku`, changed fields, `barcodes`, `priceVersion`, `changes` | New product or price version. Old sales are untouched. |
+
+## 2. Components
+
+```mermaid
+flowchart LR
+  subgraph Counter["Branch counter (Electron main process)"]
+    DB[("SQLite: ledger + outbox")] --> Client["Sync client: push, pull, backoff, status"]
+  end
+  Client <-->|"HTTPS, device credential"| API
+  subgraph Central["Central service (NestJS)"]
+    API["Sync API /sync/v1"] --> Apply["Apply operation (one transaction)"]
+    Apply --> PG[("PostgreSQL")]
+    Web["Owner API: reports, reconciliation, catalog, staff"] --> PG
+    Web --> AI["Assistant and voice (server-side keys)"]
+  end
+  Owner["Owner web app (React)"] --> Web
+```
+
+- **Sync client** runs in the Electron main process, never the renderer. It reads the outbox, sends batches in sequence order, writes `acknowledged_at`, and shows last sync time, pending count and problems (FR-15, FR-20).
+- **Sync API** is a separate versioned module (`/sync/v1`) inside the NestJS app.
+- **The owner web app** is the existing React UI, pointed at the central API instead of the demo API. Insights, the assistant and voice move here, and the Sarvam, Anthropic and Brevo keys live only on the server. That also clears the Brevo go-live blocker.
+
+## 3. Central Data Model (logical)
+
+This follows [database design](DATABASE_DESIGN.md). Prisma models and migrations are written in slice 1 and need human review before they are applied (AGENTS.md).
+
+- **Identity and staff:** `organization`, `branch`, `device` (status, enrolled_at, revoked_at, last_sync_at), `device_credential` (hash only), `app_user`, `user_branch_grant`, `role`, `web_session`.
+- **Catalog:** `product`, `product_alias` (branch SKU → central product, for D7), `barcode`, `price_version`, `serial_unit`.
+- **Ledger and documents:** `sale`, `sale_line`, `payment`, `receipt`, `adjustment`, `inventory_movement` (append-only), `inventory_balance` (a projection that can be rebuilt from movements), `audit_event`.
+- **Sync:**
+  - `sync_operation`: the inbox. Key `operation_id`, plus unique `(device_id, sequence)`, `type`, `schema_version`, `payload` (JSON), `payload_hash`, `status` (applied, flagged or rejected), `outcome` and `received_at`.
+  - `device_cursor`: last accepted sequence.
+  - `sync_issue`: the reconciliation queue, with cause, status and an audited resolution.
+  - `downlink_change`: an ordered change feed per device for pull.
+- **Uniqueness the server enforces:** `operation_id`; `(device_id, sequence)`; `(branch series, invoice_number)`; active IMEI codes; organization SKU and barcode within a product.
+
+## 4. Sync Protocol
+
+### 4.1 Enrolment and device credential
+1. In the owner web app, the owner creates a one-time **enrolment code** for a branch. It expires after 15 minutes and can be used once.
+2. On the counter, the owner enters the code. The counter sends its existing `deviceId`, branch code and app version. The server binds that device ID to the branch and returns a random **device secret**.
+3. The counter stores the secret with Electron `safeStorage` (Windows DPAPI), never in SQLite or `.env`. All sync calls carry it over TLS. The owner can revoke a device on the server; a revoked device gets `401` and stops syncing. It keeps billing offline until its sign-in expires (24 h policy).
+
+This replaces first-run setup for new counters. **Existing test counters** enrol with the same flow and keep their device ID (D4).
+
+### 4.2 Push: counter → server
+`POST /sync/v1/operations` with up to 50 outbox entries in ascending `sequence`.
+
+For each operation, the server opens **one PostgreSQL transaction** (`SERIALIZABLE`, or row lock on the device cursor) and:
+1. Checks that the device is enrolled, not revoked, and owns `branchId`.
+2. **Duplicate check:** if `operation_id` exists with the same `payload_hash`, it returns the stored outcome and applies nothing. If the hash differs, that is an integrity failure.
+3. **Order check:** `sequence` must equal `cursor + 1`. Lower with a new operation ID is a restore collision (§4.5). Higher is a gap. Both pause the queue.
+4. Validates `schemaVersion` and the payload for that `type`.
+5. Applies the business effect from the table in §1.
+6. Inserts `sync_operation`, advances `device_cursor`, writes audit, and commits all of it together.
+
+The response is a list of `{ operationId, outcome }`. The counter writes `acknowledged_at` only for `applied` or `flagged`. It retries transient errors with bounded exponential backoff and keeps the queue through restarts.
+
+### 4.3 Rejections (D1)
+Because sequences are strict, a rejected operation either blocks every later operation from that counter or is skipped. Later operations may depend on it (a sale of a SKU whose `product.created` failed). Recommendation:
+
+| Cause | Examples | Handling |
+| --- | --- | --- |
+| **Integrity** | Wrong device or branch, revoked device, malformed or unknown `schemaVersion`, same operation ID with a different payload, sequence gap or reuse | **Pause** this device's queue at that operation and raise a `sync_issue`. Nothing later is applied. The counter keeps billing and shows "Sync paused, owner needed". |
+| **Business anomaly** | Central stock would go negative, a duplicate active IMEI, an invoice number already used, a price version unknown centrally | **Accept and flag.** The counter is authoritative for work it has committed (architecture §2), so the fact is recorded, marked `flagged` and listed for reconciliation. The cursor advances. |
+
+Nothing is ever silently discarded. The owner resolves each issue with a recorded reason, using compensating entries rather than deletion.
+
+### 4.4 Pull: server → counter
+`GET /sync/v1/changes?after=<downlink cursor>` returns ordered changes for this device:
+- staff and grants, including revocations
+- central catalog, prices and barcodes, and approved merges (D7, D9)
+- later, commands such as an incoming transfer dispatch
+
+The counter applies each change in its own SQLite transaction and stores the cursor, so applying twice has no second effect. Pull never changes the counter's stock. Stock changes arrive only as commands the counter acknowledges as its own operations (FR-14).
+
+### 4.5 Restore from backup (D3)
+A restored counter has lost every operation after the backup. It will reuse sequence numbers and invoice numbers the server already holds, under new operation IDs. Recommendation:
+- The server detects this as the same `(device, sequence)` with a different `operation_id` and **revokes the old device identity**.
+- After restore, the counter must check in online before it bills. It re-enrols as a **new device** and pulls the branch's latest invoice number per series and its cursor. Its new operations start at sequence 1 under the new device.
+- This turns a silent duplicate-invoice risk into a visible, one-time procedure. It is scenario E / T-17.
+
+### 4.6 Clocks
+Order comes from device sequence, never wall clocks. The server stores `received_at`. It flags a skew larger than 10 minutes between `createdAt` and receipt for an online push. Reports use `createdAt` and show freshness.
+
+## 5. Delivery Slices
+
+Each slice ends with the listed existing scenarios ([delivery plan](DELIVERY_PLAN.md) §3) and tests ([test plan](TEST_AND_ACCEPTANCE.md)) passing. No slice deploys anywhere except the local development database without approval.
+
+| Slice | Builds | Proves |
+| --- | --- | --- |
+| **1. Push one type** | NestJS sync module, Prisma schema for identity and sync tables plus sale tables, enrolment, `POST /sync/v1/operations` for `sale.completed`, and a Node test client replaying a real counter database. Local PostgreSQL only. | Scenario A. T-14 (duplicate replay and lost acknowledgement), T-15 (gap, wrong branch, conflicting payload). |
+| **2. Counter sync client** | Background push in Electron main, backoff, `acknowledged_at`, a status strip (last sync, pending, paused), and device secret in `safeStorage`. | T-12 (offline sales and restart keep the queue), FR-15 sync status visible. |
+| **3. All current types + reconciliation** | Apply for `product.created`, `barcode.linked`, `stock.received`, `stock.adjusted`, `product.updated`. Balance projection and rebuild. The owner's reconciliation list (D1, D2). | Scenario D. T-03 (ledger rebuild), T-15, FR-20. |
+| **4. Pull + provisioning** | Change feed for staff, revocation, catalog, prices and merge approvals. Enrolment replaces first-run setup. Adopt the existing test counters (D4). The restore procedure (D3). | T-18 (session expiry and revocation after reconnect), T-01, scenario E for identity. |
+| **5. Owner web on real data** | Point Insights, the heatmap, the assistant and voice at central data with freshness labels. Owner sign-in (D8). Brevo email moves to the server. | T-08, T-20, T-21, T-24. |
+| **6. Transfers** | Counter dispatch and receive operations. Server in-transit state. Downlink of the dispatch to the destination. | Scenario C. T-07, T-16. |
+| **7. Hosting and recovery** | Hosting (D5), TLS, managed backups with point-in-time recovery, monitoring (sync age, queue depth, issues, disk, backups), and a restore drill. | Scenario E. T-17, T-19. Then the pilot exit checklist. |
+
+### 5.1 Slice 1 progress (2026-11-29)
+
+Built, on branch `feature/sync-slice-1`:
+- `prisma/schema.prisma` and the generated `prisma/migrations/20261129000000_sync_slice_1/migration.sql` (device, sync_operation, sync_issue, sale, sale_line). **Not applied anywhere; needs human review first.**
+- `src/server/sync.ts`: the apply step, and `src/server/server.ts`: `POST /sync/v1/operations` (NestJS). The counter authenticates with `x-device-id` and `Authorization: Bearer <device secret>`, and the server stores only a SHA-256 of the secret.
+- `src/server/sync.test.ts`: real counter outboxes (fictional fixtures) replayed into in-memory PostgreSQL (PGlite). Covers scenario A, T-14 (lost acknowledgement, restart) and T-15 (gap, reuse, wrong branch or device, malformed, unsupported type, conflicting payload), plus D1 flagging, D4 test bills, authentication and rollback.
+
+Differences from the plan above, for review:
+- The apply step uses parameterized SQL through a small `query`/`transaction` interface, not Prisma Client. Prisma owns the schema and migrations. The reason is `SELECT … FOR UPDATE` on the device row.
+- Accepted operations keep only a payload hash (sorted keys, so it survives parser changes). A reconciliation issue keeps the operation without its `customer` field. The server stores no customer details, but today's counter payload still carries them, so the slice-2 client must leave them out until D6.
+- Enrolment codes are not built; devices are seeded. Only `sale.completed` is accepted, so a real counter whose outbox starts with `product.created` pauses until slice 3.
+- Not yet: the clock-skew flag (§4.6).
+
+Running it locally (Homebrew PostgreSQL 17, fictional data only):
+- `npm run sync:server` needs `DATABASE_URL` and the reviewed migration applied (`npx prisma migrate deploy`). Optional: `SYNC_PORT` (default 3100), `SYNC_HOST` (default 127.0.0.1).
+- `npm run test:sync-postgres` runs the sync tests against a real server (default database `stockroom_test`), each test in its own schema that it drops afterwards. Concurrent pushes of the same batch are tested there.
+
+Local rehearsal (`npm run rehearse:sync`, with `DATABASE_URL` set to `stockroom_dev`). It uses fictional data and passed on 2026-11-29, both on a fresh database and on a rerun:
+- The real Electron counter bills offline, before and after an app restart: a customer with WhatsApp consent, an IMEI phone, and a cash sale.
+- A sync attempt with the server down leaves everything queued. Once the server starts, each sale lands once.
+- A lost acknowledgement is resent without duplicates.
+- The server is killed with SIGKILL while the counter keeps billing, then recovers.
+- A gap operation pauses the queue with one integrity issue.
+- The server log accounts for every request ID, and no customer details or device secret reach the server.
+- `src/counter/sync-client.ts` (`pushOutbox`) is the counter-side push the rehearsal uses. It is not yet wired into the Electron app (slice 2).
+- Each rehearsal registers a new device. On reruns, invoice numbers repeat, so those sales are flagged as `invoice_number_reused`, as D1 intends.
+
+Logging (`src/server/server.ts`, `sync.ts`, `start.ts`): one JSON object per line on stdout, so the hosting platform can collect it (slice 7).
+- Every request: `http.request` with `requestId`, method, path, status, duration, device and whether the response completed. The level is warn for 4xx and error for 5xx or a dropped connection.
+- Every operation: `sync.operation` (outcome, duplicate), `sync.operation_flagged`, `sync.queue_paused` (cause, detail, whether an issue was opened) and `sync.operation_held`.
+- Failures: `sync.auth_refused` (reason: unknown_device, device_revoked, wrong_secret or missing_credentials), `sync.request_invalid`, and `sync.push_failed` with the stack and the operation being applied. Database failures log as `db.rollback_failed` and `db.idle_connection_error`. Process failures log as `startup.*`, `process.unhandled_rejection`, `process.uncaught_exception` and `shutdown.*`.
+- The counter may send `x-request-id`; otherwise the server makes one. The ID is returned in the response header and in every error body, so a counter-side error can be matched to the server log.
+- Logs carry identifiers only: never payloads, secrets or customer details. The logger also masks `authorization`, `secret`, `customer`, `mobile`, `email` and `pin` keys as a backstop. The database URL is never logged (it can hold a password).
+
+## 6. Guardrails and Blockers That Still Apply
+
+- Human review is required for sync, security, financial logic, migrations and deployment (AGENTS.md). Agent-written migrations are not applied without approval.
+- The Windows proof-of-concept gate ([delivery plan](DELIVERY_PLAN.md) milestone 2) and the **at-rest encryption go-live blocker** for the counter database and PIN hashes still apply. The device secret adds one more item to protect.
+- Real customer data (mobiles, names, emails) does not reach the server until D5 and D6 are settled.
+- AI and speech providers (Anthropic, Sarvam) need approval before they see real shop data ([AI requirements](AI_REQUIREMENTS.md) §5).
+- Version pins and the repository layout for the server are chosen when slice 1 starts. Nothing here commits to them.
+
+## 7. Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| A paused queue stops central visibility for days without anyone noticing | Pause shown on the counter and in the owner app. A daily summary (D2). Sync age monitored. |
+| Payload shape drifts as the counter evolves | `schemaVersion` per type. The server keeps readers for every version still present on any counter. Contract tests replay recorded real outboxes. |
+| Duplicate products across branches distort reports | Merge proposals (D7). Reports group by central product once merged. |
+| Restore reissues invoice numbers | Detected centrally (§4.5). Billing is blocked until the counter checks in online after a restore. |
+| Server outage | Counters keep billing and queue work. The server is never on the billing path. |
