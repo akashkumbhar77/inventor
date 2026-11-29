@@ -33,8 +33,8 @@ export function parseServerAddress(address: string, testMode: boolean): string {
   throw new Error(testMode ? 'Use https://, or http:// only to this computer or the shop network.' : 'The server address must start with https://.');
 }
 
-/** Trades the owner's one-time connection code for this counter's device secret. */
-export async function enrolCounter(input: { url: string; deviceId: string; branchId: string; code: string; appVersion: string }, send: typeof fetch = fetch): Promise<string> {
+/** Trades the owner's one-time connection code for this counter's device secret. A new counter omits `branchId`: the code decides it. */
+export async function enrolCounter(input: { url: string; deviceId: string; branchId?: string; code: string; appVersion: string }, send: typeof fetch = fetch): Promise<{ secret: string; branchId: string }> {
   const requestId = randomUUID();
   let response: Response;
   try {
@@ -47,11 +47,11 @@ export async function enrolCounter(input: { url: string; deviceId: string; branc
   } catch (error) {
     throw new ConnectionCheckError(`Could not reach the server at ${input.url}. Check it is running and this laptop is on the same network.`, requestId, { cause: error });
   }
-  const body = await response.json().catch(() => ({})) as { secret?: unknown; message?: unknown };
-  if (!response.ok || typeof body.secret !== 'string') {
+  const body = await response.json().catch(() => ({})) as { secret?: unknown; branchId?: unknown; message?: unknown };
+  if (!response.ok || typeof body.secret !== 'string' || typeof body.branchId !== 'string') {
     throw new ConnectionCheckError(`${typeof body.message === 'string' ? body.message : `The server refused the code (HTTP ${response.status}).`} (ref ${requestId.slice(0, 8)})`, requestId);
   }
-  return body.secret;
+  return { secret: body.secret, branchId: body.branchId };
 }
 
 export class ConnectionCheckError extends Error {

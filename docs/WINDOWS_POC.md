@@ -33,8 +33,12 @@ Then check by hand, and copy everything into [business decisions](BUSINESS_DECIS
 ## 3. Install and set up
 
 1. Double-click the installer. Windows SmartScreen will warn about an unknown publisher: choose **More info → Run anyway**. It installs for the current Windows user without admin rights and adds a Start menu and desktop shortcut.
-2. On first launch the counter shows **Set up this counter**: pick **Branch A** on one laptop and **Branch B** on the other (bills are numbered `A/2026-27/0001` and `B/2026-27/0001`), enter the owner's name and a 6-digit PIN twice. The branch cannot be changed afterwards.
-3. Sign in as the owner. Only the owner exists for now; adding cashier and manager accounts is the next piece of work.
+2. **Before installing**, on the server computer (decided 2026-11-30: a new counter connects first):
+   - start the sync server with `SYNC_HOST=0.0.0.0`, so laptops on the shop network can reach it
+   - in the owner app, add the staff for that branch on the Staff page (at least one owner), with their PINs
+   - on the Counters page, make a connection code for that branch
+3. On first launch the counter shows **Connect this counter**. Enter the server address and connection code shown in the owner app. The branch comes from the code (bills are numbered `A/2026-27/0001` and `B/2026-27/0001`) and cannot be changed afterwards. The laptop needs to reach the server this once.
+4. The staff appear on the sign-in screen after the first sync. Sign in with the PIN set in the owner app.
 
 Data lives in `%APPDATA%\Stockroom Counter\counter.db`. Uninstalling keeps it; reinstalling or upgrading picks it up again. To start over on a test laptop, uninstall, delete that folder, and reinstall.
 
@@ -47,7 +51,7 @@ Do these on **both** laptops and write down what you measure. Pass limits are ag
 | # | Check | Record |
 | --- | --- | --- |
 | 1 | Installer runs (note any SmartScreen / Smart App Control prompt) | Yes/No, prompts seen |
-| 2 | Setup completes; owner signs in | Yes/No |
+| 2 | Connects with the code; staff appear; owner signs in | Yes/No |
 | 3 | Cold start: time from double-click to the sign-in screen, after a reboot | Seconds |
 | 4 | Turn Wi-Fi off, restart the app, sign in, add a product with stock, make a bill | Works offline? |
 | 5 | Print the bill on the shop printer | Layout OK? |

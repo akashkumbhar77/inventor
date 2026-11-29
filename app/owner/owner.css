@@ -47,3 +47,7 @@ th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e2e8f0; verti
 .issues li { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
 .issues li.paused { border-color: #fca5a5; }
 .issues p { margin: 0; }
+.grid-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; align-items: end; }
+.field select { font: inherit; font-weight: 400; padding: 10px; border: 1px solid #94a3b8; border-radius: 6px; background: #fff; }
+fieldset.field { border: 1px solid #94a3b8; border-radius: 6px; margin: 0; padding: 6px 10px; }
+.check { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; margin-right: 12px; }

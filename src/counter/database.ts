@@ -129,6 +129,10 @@ export const MIGRATIONS: readonly (string | ((database: DatabaseSync) => void))[
       ids.forEach((unitId, index) => setCost.run(Math.floor(value / ids.length) + (index === 0 ? value % ids.length : 0), unitId));
     }
   },
+  // 7: sync state (download cursor; this counter's device ID before it is registered, so a retried connect reuses it).
+  `
+  CREATE TABLE sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  `,
 ];
 
 /** Opens (creating if needed) the counter database and applies pending migrations, each in its own transaction. */

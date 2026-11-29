@@ -151,24 +151,26 @@ export class EnrolmentError extends Error {
 }
 
 /** A counter trades an enrolment code for its device secret. The code is claimed atomically, so it works exactly once. */
-export async function enrolDevice(db: SyncDatabase, input: { deviceId: string; branchId: string; code: string; appVersion: string; now: Date }): Promise<{ secret: string; rekeyed: boolean }> {
+/** `branchId` is omitted by a new counter (connect-first): the code decides its branch. */
+export async function enrolDevice(db: SyncDatabase, input: { deviceId: string; branchId?: string; code: string; appVersion: string; now: Date }): Promise<{ secret: string; rekeyed: boolean; branchId: string }> {
   return db.transaction(async tx => {
     const [code] = (await tx.query<{ branch_id: string }>(`UPDATE enrolment_code SET used_at = $2, used_by_device = $3
       WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2 RETURNING branch_id`, [sha256(normaliseCode(input.code)), input.now, input.deviceId])).rows;
     if (!code) throw new EnrolmentError('invalid_code', 'This code is wrong, expired or already used. Ask the owner for a new one.');
-    if (code.branch_id !== input.branchId) throw new EnrolmentError('wrong_branch', `This code is for ${code.branch_id}, but this counter is ${input.branchId}.`);
+    if (input.branchId !== undefined && code.branch_id !== input.branchId) throw new EnrolmentError('wrong_branch', `This code is for ${code.branch_id}, but this counter is ${input.branchId}.`);
+    const branchId = code.branch_id;
     const secret = token();
     const [existing] = (await tx.query<{ branch_id: string; revoked_at: Date | null }>('SELECT branch_id, revoked_at FROM device WHERE id = $1 FOR UPDATE', [input.deviceId])).rows;
     if (!existing) {
-      await tx.query('INSERT INTO device (id, branch_id, secret_hash, app_version, last_seen_at) VALUES ($1, $2, $3, $4, $5)', [input.deviceId, input.branchId, hashDeviceSecret(secret), input.appVersion, input.now]);
-      return { secret, rekeyed: false };
+      await tx.query('INSERT INTO device (id, branch_id, secret_hash, app_version, last_seen_at) VALUES ($1, $2, $3, $4, $5)', [input.deviceId, branchId, hashDeviceSecret(secret), input.appVersion, input.now]);
+      return { secret, rekeyed: false, branchId };
     }
     // shortcut: a revoked counter stays out until restore-as-new-device (D3) is built in the download slice.
     if (existing.revoked_at !== null) throw new EnrolmentError('revoked', 'This counter was revoked in the owner app and cannot reconnect yet.');
-    if (existing.branch_id !== input.branchId) throw new EnrolmentError('wrong_branch', `This counter is registered to ${existing.branch_id}.`);
+    if (existing.branch_id !== branchId) throw new EnrolmentError('wrong_branch', `This counter is registered to ${existing.branch_id}.`);
     // Reconnecting an existing counter (unreadable stored key, new Windows account): new secret, same identity and sequence.
     await tx.query('UPDATE device SET secret_hash = $2, app_version = $3, last_seen_at = $4 WHERE id = $1', [input.deviceId, hashDeviceSecret(secret), input.appVersion, input.now]);
-    return { secret, rekeyed: true };
+    return { secret, rekeyed: true, branchId };
   });
 }
 

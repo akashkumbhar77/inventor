@@ -53,15 +53,12 @@ try {
   assert.equal(page.url(), 'stockroom://app/counter.html');
   assert.equal(await page.evaluate(() => 'require' in window), false);
   assert.deepEqual(await page.evaluate(() => Object.keys(window.counter ?? {}).sort()),
-    ['addProduct', 'adjustStock', 'catalog', 'completeSale', 'connectSync', 'editProduct', 'emailBill', 'findPhone', 'invoice', 'linkBarcode', 'openWhatsApp', 'receiveStock', 'recentBills', 'setup', 'shop', 'signIn', 'signOut', 'stockValue', 'syncNow', 'syncStatus', 'users']);
+    ['addProduct', 'adjustStock', 'catalog', 'completeSale', 'connectSync', 'editProduct', 'emailBill', 'findPhone', 'invoice', 'linkBarcode', 'openWhatsApp', 'receiveStock', 'recentBills', 'shop', 'signIn', 'signOut', 'stockValue', 'syncNow', 'syncStatus', 'users']);
   assert.equal(await page.getByText('TEST MODE – bills are not valid').count(), 1);
   await page.getByTestId('sync-status').filter({ hasText: 'Not connected to server' }).waitFor();
   // Connecting needs the owner, even through the bridge directly.
   assert.deepEqual(await page.evaluate(() => window.counter!.connectSync({ server: 'http://127.0.0.1:3100', code: 'ABCD-2345' })), { ok: false, error: 'Sign in first' });
 
-  // A set-up counter refuses setup again, so its branch and invoice series can never be reassigned.
-  assert.deepEqual(await page.evaluate(() => window.counter!.setup({ branchCode: 'B', ownerName: 'Intruder', pin: '111111' })),
-    { ok: false, error: 'This counter is already set up' });
   // The bridge rejects extra fields such as a price, and refuses to sell before sign-in.
   assert.deepEqual(await page.evaluate(() => window.counter!.completeSale({ checkoutId: 'x', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, pricePaise: 1 }], payment: { method: 'upi' } })),
     { ok: false, error: 'Invalid request' });
@@ -280,25 +277,27 @@ try {
   assert.deepEqual({ ...phones }, { stock: 3, units: 3 }, 'phone stock equals phones in stock');
   assert.deepEqual({ ...phoneValue }, { value: 3 * 1050000, own: 3 * 1050000 }, 'phone stock value equals the phones\' own costs');
 
-  // First run on a fresh laptop: an empty profile shows setup, and the new owner can bill on branch B's series.
+  // First run on a fresh laptop: an empty profile asks to connect first (the full connect flow is in npm run rehearse:sync).
   const freshProfile = mkdtempSync(join(tmpdir(), 'stockroom-setup-'));
   try {
     application = await electron.launch({ args: ['.', '--counter'], env: { ...process.env, STOCKROOM_PROFILE_DIR: freshProfile, STOCKROOM_SHOP_PROFILE: shopFile } });
     const first = await application.firstWindow();
-    const setup = first.getByRole('form', { name: 'Set up this counter' });
-    await setup.getByRole('button', { name: 'Branch B (bills B/…)' }).click();
-    await setup.getByRole('textbox', { name: 'Owner\'s name' }).fill('Demo Owner B');
-    await setup.getByLabel('Owner\'s 6-digit PIN').fill('482913');
-    await setup.getByLabel('PIN again').fill('482913');
-    await setup.getByRole('button', { name: 'Set up counter' }).click();
-    await first.getByRole('button', { name: 'Demo Owner B' }).click();
-    await first.keyboard.type('482913', { delay: 60 });
-    await first.getByRole('button', { name: 'Stock' }).waitFor();
+    const connect = first.getByRole('form', { name: 'Connect this counter' });
+    await connect.getByLabel('Server address').fill('http://example.com');
+    await connect.getByLabel('Connection code').fill('ABCD-2345');
+    await connect.getByRole('button', { name: 'Connect' }).click();
+    await connect.getByRole('alert').filter({ hasText: 'only to this computer or the shop network' }).waitFor();
+    await connect.getByLabel('Server address').fill('http://127.0.0.1:9');
+    await connect.getByRole('button', { name: 'Connect' }).click();
+    await connect.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
+    assert.equal(await first.getByRole('heading', { name: 'Who is billing?' }).count(), 0);
     await application.close();
     const fresh = new DatabaseSync(join(freshProfile, 'counter.db'), { readOnly: true });
-    const device = fresh.prepare('SELECT branch_id, branch_code, test_mode FROM devices').all();
+    const devices = fresh.prepare('SELECT COUNT(*) AS n FROM devices').get()!.n;
+    const pending = fresh.prepare("SELECT value FROM sync_state WHERE key = 'pending_device_id'").get();
     fresh.close();
-    assert.deepEqual(device.map(row => ({ ...row })), [{ branch_id: 'branch-b', branch_code: 'B', test_mode: 1 }]);
+    assert.equal(devices, 0, 'not registered until the server accepts the code');
+    assert.match(String(pending?.value), /^[0-9a-f-]{36}$/, 'keeps its own device ID for a retried connect');
   } finally {
     rmSync(freshProfile, { recursive: true, force: true });
   }

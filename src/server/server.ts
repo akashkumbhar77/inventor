@@ -2,20 +2,21 @@ import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  BadRequestException, Body, ConsoleLogger, Controller, Get, Headers, HttpCode, InternalServerErrorException, Module, Post, Req, UnauthorizedException,
+  BadRequestException, Body, ConsoleLogger, Controller, Get, Headers, HttpCode, Query, InternalServerErrorException, Module, Post, Req, UnauthorizedException,
   type INestApplication, type LoggerService,
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { resolve } from 'node:path';
 import type { Alerts } from './alerts.js';
 import { ownerControllers, ownerMiddleware } from './owner-routes.js';
+import { changesFor } from './staff.js';
 import { authenticateDevice, DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
 
 type TracedRequest = IncomingMessage & { requestId: string };
 
 /** One JSON object per line on stdout. Secrets and personal data are masked even if a caller passes them by mistake. */
 export const createJsonLogger = (): LoggerService => new ConsoleLogger('sync', {
-  json: true, flattenParams: true, redact: ['authorization', 'secret', 'customer', 'mobile', 'email', 'pin', 'password', 'totpCode', 'setupToken', 'sessionToken', 'enrolmentCode', 'cookie'],
+  json: true, flattenParams: true, redact: ['authorization', 'secret', 'customer', 'mobile', 'email', 'pin', 'password', 'totpCode', 'setupToken', 'sessionToken', 'enrolmentCode', 'cookie', 'pinHash'],
 });
 
 /** Central sync API, slice 1: counters push their outbox. TLS terminates in front of this service (slice 7). */
@@ -45,6 +46,27 @@ export async function createSyncServer(options: {
 
   @Controller('sync/v1')
   class SyncController {
+    /** Changes for this counter's branch after its cursor (staff today). Works while the counter's push queue is paused, so revocations still arrive. */
+    @Get('changes')
+    async changes(@Req() request: TracedRequest, @Headers('x-device-id') deviceHeader: string | undefined, @Headers('authorization') authorization: string | undefined,
+      @Query('after') afterText: string | undefined, @Query('limit') limitText: string | undefined) {
+      const { requestId } = request;
+      const { deviceId, secret } = credentials(requestId, deviceHeader, authorization);
+      const after = Number(afterText ?? 0);
+      const limit = Math.min(Number(limitText ?? 200), 500);
+      if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1) throw new BadRequestException({ code: 'SYNC_INVALID', requestId });
+      try {
+        const device = await authenticateDevice(options.db, deviceId, secret);
+        const result = await changesFor(options.db, device.branchId, after, limit);
+        if (result.changes.length > 0) logger.log('sync.pulled', { requestId, deviceId, after, count: result.changes.length, hasMore: result.hasMore });
+        return result;
+      } catch (error) {
+        if (error instanceof DeviceAuthError) refused(requestId, deviceId, error);
+        logger.error('sync.pull_failed', error, { requestId, deviceId, after });
+        throw new InternalServerErrorException({ code: 'SYNC_FAILED', message: 'The server could not send changes.', requestId });
+      }
+    }
+
     /** Lets a counter check a connection code before saving it: right server, right device, right branch. */
     @Get('device')
     async device(@Req() request: TracedRequest, @Headers('x-device-id') deviceHeader: string | undefined, @Headers('authorization') authorization: string | undefined) {

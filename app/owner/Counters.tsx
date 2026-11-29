@@ -64,7 +64,7 @@ export function Counters({ onError }: { onError: (error: Error) => void }) {
         </div>
         {code && (
           <div className="code-box" role="status">
-            <p>On the {BRANCH_NAMES[code.branchId]} counter, sign in as owner, choose <strong>Connect to server</strong> and enter:</p>
+            <p>On a new {BRANCH_NAMES[code.branchId]} counter, enter these on its Connect screen (on a counter already in use, sign in as owner and choose <strong>Connect to server</strong>). Add its staff on the Staff page first, including at least one owner.</p>
             <dl>
               <dt>Server address</dt>
               <dd>{server && server.addresses.length > 0 ? server.addresses.map(address => <code key={address}>http://{address}:{server.port}</code>) : <code>http://127.0.0.1:{server?.port ?? 3100}</code>}</dd>

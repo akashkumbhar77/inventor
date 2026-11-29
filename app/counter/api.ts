@@ -15,9 +15,9 @@ export interface Capabilities {
   canSeeValue: boolean;
   canManageDevices: boolean;
 }
-export type CounterSyncStatus = SyncStatus & { deviceId: string | null; server: string | null };
+export type CounterSyncStatus = SyncStatus & { deviceId: string | null; server: string | null; signedInUserId: string | null };
 
-type Bridge = Record<'shop' | 'setup' | 'users' | 'signIn' | 'signOut' | 'catalog' | 'completeSale' | 'recentBills' | 'addProduct' | 'linkBarcode' | 'receiveStock' | 'adjustStock' | 'stockValue' | 'findPhone' | 'editProduct' | 'invoice' | 'openWhatsApp' | 'emailBill' | 'syncStatus' | 'syncNow' | 'connectSync', (input?: unknown) => Promise<unknown>>;
+type Bridge = Record<'shop' | 'users' | 'signIn' | 'signOut' | 'catalog' | 'completeSale' | 'recentBills' | 'addProduct' | 'linkBarcode' | 'receiveStock' | 'adjustStock' | 'stockValue' | 'findPhone' | 'editProduct' | 'invoice' | 'openWhatsApp' | 'emailBill' | 'syncStatus' | 'syncNow' | 'connectSync', (input?: unknown) => Promise<unknown>>;
 type Response<T> = { ok: true; value: T } | { ok: false; error: string };
 
 declare global {
@@ -36,7 +36,6 @@ async function call<T>(name: keyof Bridge, input?: unknown): Promise<T> {
 
 export const counterApi = {
   shop: () => call<CounterShop>('shop'),
-  setup: (setup: { branchCode: 'A' | 'B'; ownerName: string; pin: string }) => call<void>('setup', setup),
   users: () => call<{ id: string; name: string }[]>('users'),
   signIn: (userId: string, pin: string) => call<Capabilities & { userId: string }>('signIn', { userId, pin }),
   signOut: () => call<void>('signOut'),

@@ -25,6 +25,7 @@ function CounterApp() {
     // A manager cannot sell, so they start (and stay) on Stock.
     setTab(signedIn.canSell ? 'billing' : 'stock');
   }, []);
+  const onSessionEnded = useCallback(() => setUser(null), []);
   const hasStock = user !== null && (user.canManageStock || user.canAdjust || user.canSeeValue);
 
   if (error) return <main className="signin"><p className="counter-error" role="alert">{error}</p></main>;
@@ -40,7 +41,7 @@ function CounterApp() {
             <button type="button" aria-current={tab === 'stock' ? 'page' : undefined} onClick={() => setTab('stock')}>Stock</button>
           </nav>
         )}
-        {shop.provisioned && <SyncStatus signedIn={user !== null} canConnect={user?.canManageDevices === true} />}
+        {shop.provisioned && <SyncStatus signedIn={user !== null} canConnect={user?.canManageDevices === true} onSessionEnded={onSessionEnded} />}
         {user && (
           <span className="counter-user">
             {user.name}

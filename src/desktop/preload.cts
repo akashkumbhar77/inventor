@@ -5,7 +5,6 @@ const call = (channel: string) => (input?: unknown): Promise<unknown> => ipcRend
 
 contextBridge.exposeInMainWorld('counter', {
   shop: call('counter:shop'),
-  setup: call('counter:setup'),
   users: call('counter:users'),
   signIn: call('counter:signIn'),
   signOut: call('counter:signOut'),

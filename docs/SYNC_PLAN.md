@@ -288,6 +288,28 @@ Known limits:
 - Parallel sign-in attempts can get past the 5-attempt lockout, because each attempt is checked before the count goes up. That's low risk while the app opens only on the server computer.
 - Staff management, central prices (D9), merge proposals (D7), restore as a new device (D3) and reports are in the next slices.
 
+### 5.5 Slice 5 progress: staff and the download feed (2026-11-30)
+
+Built, on branch `feature/sync-slice-5`. Server migration `20261130090000_staff_downlink` adds `staff` and `downlink_change`. Counter migration 7 adds `sync_state`; it runs automatically when a counter opens, so it needs review like the server one. **The server migration has not been applied to `stockroom_dev`.**
+
+- **Owner app Staff page:** add staff with a name, role (owner, manager or cashier), branches and a 6-digit PIN entered twice. Edit details, reset a PIN, deactivate or reactivate. The PIN is hashed on the server and never shown again.
+- **Download feed:** `GET /sync/v1/changes?after=&limit=`, authenticated with the device secret.
+  - Each change carries one branch's full view of a staff member, so applying it twice is harmless.
+  - Taking a branch away sends that branch an inactive record.
+  - Feed writers hold a lock, so rows commit in sequence order and no counter can skip one.
+  - A paused counter still downloads, so a deactivation reaches it (T-18).
+- **On the counter:** each change is validated, then applied in its own transaction together with the cursor. A new PIN clears that person's lockout; other changes keep it. Local users the feed never mentions are left alone. A kind of change this app doesn't understand stops the download (logged) until the app is updated.
+- **Signing out:** a signed-in person whose record changed is signed out at the next sync, and the counter returns to the sign-in screen. An offline counter keeps them until it reconnects (T-18 acknowledges this).
+- **Connect-first:** a new counter shows Connect this counter, with no sign-in needed while it has no staff. It keeps its own random device ID before contacting the server, so an interrupted connect can be retried. It takes its branch from the code, then waits for staff. `counter:setup` and first-run setup are removed.
+- **Rehearsal** (`npm run rehearse:sync`) starts from an empty counter and passed on 2026-11-30:
+  - the owner adds staff in the browser
+  - the counter connects first and downloads its staff
+  - staff sign in with the owner's PINs
+  - the whole day runs as before, including the pause and its resolution
+  - the owner deactivates the signed-in cashier, who is signed out at the next sync
+
+Next in this step: central price edits (D9), merge proposals (D7) and restore as a new device (D3).
+
 ## 6. Guardrails and Blockers That Still Apply
 
 - Human review is required for sync, security, financial logic, migrations and deployment (AGENTS.md). Agent-written migrations are not applied without approval.

@@ -312,3 +312,34 @@ model EnrolmentCode {
 
   @@map("enrolment_code")
 }
+
+// --- Slice 5: staff managed in the owner app and downloaded to counters.
+
+/// Counter staff. The owner sets the PIN in the owner app; only its scrypt hash is stored (and downloaded to counters).
+model Staff {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  /// owner | manager | cashier (the counter role matrix; "owner" here is the counter PIN account, not the web sign-in)
+  role      String
+  branchIds String[] @map("branch_ids")
+  pinHash   String   @map("pin_hash")
+  active    Boolean  @default(true)
+  createdAt DateTime @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(3)
+
+  @@map("staff")
+}
+
+/// Ordered feed of changes for counters to pull, one row per affected branch, each carrying the full current state.
+model DownlinkChange {
+  seq       BigInt   @id @default(autoincrement())
+  branchId  String   @map("branch_id")
+  /// staff.upsert (more kinds in later slices)
+  kind      String
+  entityId  String   @map("entity_id")
+  payload   Json
+  createdAt DateTime @map("created_at") @db.Timestamptz(3)
+
+  @@index([branchId, seq])
+  @@map("downlink_change")
+}

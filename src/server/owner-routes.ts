@@ -12,6 +12,7 @@ import {
   authenticateOwner, BRANCHES, completeSetup, createEnrolmentCode, enrolDevice, EnrolmentError, listCounters, OWNER_LIMITS, OwnerAuthError, OwnerInputError,
   revokeCounter, signIn, signOut, startSetup, type OwnerView,
 } from './owner.js';
+import { createStaff, listStaff, STAFF_ROLES, updateStaff } from './staff.js';
 import { listOpenIssues, resolveIssue, type SyncDatabase } from './sync.js';
 
 export type OwnerRequest = IncomingMessage & { requestId: string; owner?: OwnerView };
@@ -94,7 +95,10 @@ const setupStartSchema = z.strictObject({ setupToken: z.string().min(20).max(100
 const setupCompleteSchema = z.strictObject({ setupToken: z.string().min(20).max(100), password: z.string().max(200), totpCode: z.string().max(10) });
 const enrolmentCodeSchema = z.strictObject({ branchId: z.enum(BRANCHES) });
 const resolveSchema = z.strictObject({ reason: z.string().trim().min(3).max(500) });
-const enrolSchema = z.strictObject({ deviceId: z.string().min(1).max(100), branchId: z.string().min(1).max(100), enrolmentCode: z.string().min(4).max(20), appVersion: z.string().max(40) });
+const enrolSchema = z.strictObject({ deviceId: z.string().min(1).max(100), branchId: z.string().min(1).max(100).optional(), enrolmentCode: z.string().min(4).max(20), appVersion: z.string().max(40) });
+const pin = z.string().regex(/^\d{6}$/);
+const staffCreateSchema = z.strictObject({ name: z.string().max(60), role: z.enum(STAFF_ROLES), branchIds: z.array(z.enum(BRANCHES)).min(1).max(2), pin });
+const staffUpdateSchema = z.strictObject({ name: z.string().max(60).optional(), role: z.enum(STAFF_ROLES).optional(), branchIds: z.array(z.enum(BRANCHES)).min(1).max(2).optional(), active: z.boolean().optional(), pin: pin.optional() });
 
 function parse<T extends z.ZodType>(schema: T, body: unknown, requestId: string): z.infer<T> {
   const parsed = schema.safeParse(body);
@@ -208,6 +212,40 @@ export function ownerControllers(options: { db: SyncDatabase; logger: LoggerServ
       return created;
     }
 
+    @Get('staff')
+    staff() {
+      return listStaff(db);
+    }
+
+    @Post('staff')
+    @HttpCode(201)
+    async addStaff(@Req() request: OwnerRequest, @Body() body: unknown) {
+      const input = parse(staffCreateSchema, body, request.requestId);
+      try {
+        const created = await createStaff(db, { ...input, now: now() });
+        logger.log('staff.created', { requestId: request.requestId, ownerId: owner(request).id, staffId: created.id, role: created.role, branchIds: created.branchIds });
+        return created;
+      } catch (error) {
+        return inputError(error, request.requestId);
+      }
+    }
+
+    @Post('staff/:staffId')
+    @HttpCode(200)
+    async changeStaff(@Req() request: OwnerRequest, @Param('staffId') staffId: string, @Body() body: unknown) {
+      const input = parse(staffUpdateSchema, body, request.requestId);
+      if (!/^[0-9a-f-]{36}$/.test(staffId)) throw new BadRequestException({ code: 'OWNER_INVALID', requestId: request.requestId });
+      try {
+        const updated = await updateStaff(db, staffId, { ...input, now: now() });
+        logger.log('staff.updated', {
+          requestId: request.requestId, ownerId: owner(request).id, staffId, changed: Object.keys(input), role: updated.role, branchIds: updated.branchIds, active: updated.active,
+        });
+        return updated;
+      } catch (error) {
+        return inputError(error, request.requestId);
+      }
+    }
+
     @Get('issues')
     issues() {
       return listOpenIssues(db);
@@ -246,8 +284,8 @@ export function ownerControllers(options: { db: SyncDatabase; logger: LoggerServ
       try {
         const result = await enrolDevice(db, { deviceId: input.deviceId, branchId: input.branchId, code: input.enrolmentCode, appVersion: input.appVersion, now: now() });
         failures.delete(address);
-        logger.log('enrolment.completed', { requestId: request.requestId, deviceId: input.deviceId, branchId: input.branchId, appVersion: input.appVersion, rekeyed: result.rekeyed });
-        return { secret: result.secret };
+        logger.log('enrolment.completed', { requestId: request.requestId, deviceId: input.deviceId, branchId: result.branchId, appVersion: input.appVersion, rekeyed: result.rekeyed });
+        return { secret: result.secret, branchId: result.branchId };
       } catch (error) {
         if (!(error instanceof EnrolmentError)) throw error;
         if (error.reason === 'invalid_code') {

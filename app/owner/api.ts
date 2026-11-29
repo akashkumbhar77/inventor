@@ -27,6 +27,16 @@ export interface Issue {
   createdAt: string;
 }
 
+export type StaffRole = 'owner' | 'manager' | 'cashier';
+export interface StaffMember {
+  id: string;
+  name: string;
+  role: StaffRole;
+  branchIds: string[];
+  active: boolean;
+  updatedAt: string;
+}
+
 export class SignedOut extends Error {}
 
 async function call<T>(method: string, path: string, body?: unknown, background = false): Promise<T> {
@@ -61,6 +71,9 @@ export const ownerApi = {
   counters: (background = false) => call<Counter[]>('GET', 'counters', undefined, background),
   revoke: (deviceId: string) => call<void>('POST', `counters/${encodeURIComponent(deviceId)}/revoke`, {}),
   enrolmentCode: (branchId: string) => call<{ code: string; expiresAt: string }>('POST', 'enrolment-codes', { branchId }),
+  staff: () => call<StaffMember[]>('GET', 'staff'),
+  addStaff: (input: { name: string; role: StaffRole; branchIds: string[]; pin: string }) => call<StaffMember>('POST', 'staff', input),
+  updateStaff: (id: string, input: { name?: string; role?: StaffRole; branchIds?: string[]; active?: boolean; pin?: string }) => call<StaffMember>('POST', `staff/${id}`, input),
   issues: (background = false) => call<Issue[]>('GET', 'issues', undefined, background),
   resolve: (issueId: string, reason: string) => call<{ deviceId: string; resumed: boolean }>('POST', `issues/${issueId}/resolve`, { reason }),
 };

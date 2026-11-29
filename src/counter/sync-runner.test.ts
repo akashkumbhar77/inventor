@@ -12,6 +12,10 @@ import type { LogLevel } from './log.js';
 import { completeSale } from './sale.js';
 import type { SyncTarget } from './sync-client.js';
 import { createEnrolmentCode } from '../server/owner.js';
+import { createStaff, updateStaff } from '../server/staff.js';
+import { createCounterSession } from './session.js';
+import { TEST_SHOP } from './test-fixtures.js';
+import { pullChanges } from './sync-client.js';
 import { checkConnection, enrolCounter, parseServerAddress } from './sync-connect.js';
 import { createSyncRunner, SLOW_RETRY_MS, SYNC_INTERVAL_MS } from './sync-runner.js';
 
@@ -164,6 +168,7 @@ describe('background sync runner', () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     let calls = 0;
     const sync = runner(async (url, init) => {
+      if (init?.method !== 'POST') return fetch(url, init); // downloads are not what this test counts
       calls += 1;
       if (calls === 1) await gate;
       return fetch(url, init);
@@ -239,8 +244,80 @@ describe('connecting a counter', () => {
     const enrol = (deviceId: string, branchId: string) => enrolCounter({ url: target!.url, deviceId, branchId, code, appVersion: '0.1.0' });
 
     await expect(enrol('device-new', 'branch-a')).rejects.toThrow(/for branch-b, but this counter is branch-a/);
-    const secret = await enrol('device-new', 'branch-b');
+    const { secret } = await enrol('device-new', 'branch-b');
     expect(await checkConnection({ url: target!.url, deviceId: 'device-new', secret }, 'branch-b')).toEqual({ lastSequence: 0, paused: false });
     await expect(enrol('device-other', 'branch-b')).rejects.toThrow(/wrong, expired or already used/);
+  });
+});
+
+describe('downloading staff (slice 5)', () => {
+  const at = new Date(NOW);
+  const userRow = (id: string) => counter.prepare('SELECT name, grants, active, online_verified_at, failed_attempts, locked_until FROM users WHERE id = ?').get(id);
+
+  it('lets a person the owner added sign in with the PIN the owner set, and applies each change once', async () => {
+    const asha = await createStaff(server, { name: 'Asha', role: 'cashier', branchIds: ['branch-a', 'branch-b'], pin: '482913', now: at });
+    const sync = runner();
+    await sync.syncNow();
+
+    expect(userRow(asha.id)).toMatchObject({ name: 'Asha', grants: JSON.stringify([{ branchId: 'branch-a', role: 'cashier' }]), active: 1, online_verified_at: NOW });
+    const session = createCounterSession(counter, TEST_SHOP, () => NOW + 1000);
+    await expect(session.signIn(asha.id, '482913')).resolves.toMatchObject({ canSell: true, canManageStock: false });
+    expect(logs.find(entry => entry.event === 'sync.pulled')?.fields).toMatchObject({ applied: 1, staffIds: [asha.id] });
+    expect(JSON.stringify(logs)).not.toContain('pin-scrypt');
+
+    expect(await pullChanges(counter, target!, { now: () => NOW })).toMatchObject({ applied: 0 });
+  });
+
+  it('signs out a deactivated or changed person at the next sync, and refuses their PIN afterwards', async () => {
+    const asha = await createStaff(server, { name: 'Asha', role: 'manager', branchIds: ['branch-a'], pin: '482913', now: at });
+    const session = createCounterSession(counter, TEST_SHOP, () => NOW + 1000);
+    const changed: string[][] = [];
+    const sync = createSyncRunner({
+      database: counter, target: () => target, now: () => NOW, random: () => 0.5, log: () => {}, schedule: () => null, cancel: () => {},
+      onStaffChanged: ids => { changed.push(ids); session.endSessionIfChanged(ids); },
+    });
+    await sync.syncNow();
+    await session.signIn(asha.id, '482913');
+    expect(session.signedIn()).toBe(true);
+
+    await updateStaff(server, asha.id, { active: false, now: at });
+    expect(session.signedIn()).toBe(true); // offline counters keep the person until they reconnect (T-18)
+    await sync.syncNow();
+
+    expect(changed.at(-1)).toEqual([asha.id]);
+    expect(session.signedIn()).toBe(false);
+    await expect(session.signIn(asha.id, '482913')).rejects.toThrow('Wrong PIN');
+    expect(session.users()).toEqual([]);
+  });
+
+  it('clears a lockout only when the PIN is reset, and leaves local staff the server never sent alone', async () => {
+    const asha = await createStaff(server, { name: 'Asha', role: 'cashier', branchIds: ['branch-a'], pin: '482913', now: at });
+    counter.prepare("INSERT INTO users (id, name, pin_hash, grants, online_verified_at, active) VALUES ('local-only', 'Local', 'x', '[]', 0, 1)").run();
+    await pullChanges(counter, target!, { now: () => NOW });
+    counter.prepare('UPDATE users SET failed_attempts = 3, locked_until = ? WHERE id = ?').run(NOW + 60_000, asha.id);
+
+    await updateStaff(server, asha.id, { name: 'Asha K', now: at });
+    await pullChanges(counter, target!, { now: () => NOW });
+    expect(userRow(asha.id)).toMatchObject({ name: 'Asha K', failed_attempts: 3, locked_until: NOW + 60_000 });
+    await updateStaff(server, asha.id, { pin: '135790', now: at });
+    await pullChanges(counter, target!, { now: () => NOW });
+    expect(userRow(asha.id)).toMatchObject({ failed_attempts: 0, locked_until: 0 });
+    expect(userRow('local-only')).toMatchObject({ active: 1 });
+  });
+
+  it('still downloads while pushes are paused, and stops at a kind of change this app does not know', async () => {
+    await server.query("UPDATE device SET paused_at = now() WHERE id = 'device-a'");
+    const asha = await createStaff(server, { name: 'Asha', role: 'cashier', branchIds: ['branch-a'], pin: '482913', now: at });
+    sell();
+    const sync = runner();
+    await sync.syncNow();
+    expect(sync.status().state).toBe('paused');
+    expect(userRow(asha.id)).toMatchObject({ active: 1 });
+
+    await server.query("INSERT INTO downlink_change (branch_id, kind, entity_id, payload, created_at) VALUES ('branch-a', 'price.changed', 'x', '{}', now())");
+    await createStaff(server, { name: 'Later', role: 'cashier', branchIds: ['branch-a'], pin: '482913', now: at });
+    const result = await pullChanges(counter, target!, { now: () => NOW });
+    expect(result).toMatchObject({ applied: 0, unknownKind: 'price.changed' });
+    expect(counter.prepare("SELECT COUNT(*) AS n FROM users WHERE name = 'Later'").get()!.n).toBe(0);
   });
 });

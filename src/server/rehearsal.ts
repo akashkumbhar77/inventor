@@ -1,8 +1,9 @@
-// Local end-to-end rehearsal (fictional data only). The owner sets up sign-in in a real browser and makes a connection
-// code; the real Electron counter connects with it through its own screen and syncs in the background to the real sync
-// server on local PostgreSQL. The owner adds products, receives a phone, corrects stock, edits a price and sells; sync
-// survives downtime, a crash, an app restart and a lost acknowledgement; a bad operation pauses the counter and the owner
-// resolves it on the Sync issues page. Ends with the counter's stock equal to the server's.
+// Local end-to-end rehearsal (fictional data only), from a brand-new counter. In a real browser the owner sets up
+// sign-in, adds staff with their PINs and makes a connection code; the real Electron counter connects first, downloads
+// its staff, and they sign in with those PINs. The owner adds products, receives a phone, corrects stock, edits a price
+// and sells; sync survives downtime, a crash, an app restart and a lost acknowledgement; a bad operation pauses the
+// counter and the owner resolves it in the owner app; the owner deactivates the cashier, who is signed out at the next
+// sync. Ends with the counter's stock equal to the server's.
 // Each run uses a throwaway schema with every migration, dropped afterwards (kept on failure for diagnosis).
 // Usage: DATABASE_URL=postgresql://localhost:5432/stockroom_dev npm run rehearse:sync
 import assert from 'node:assert/strict';
@@ -14,7 +15,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
 import { chromium, _electron as electron, type Browser, type ElectronApplication, type Page } from 'playwright';
-import { DEV_IMEIS, DEV_STAFF, seedDevCounter } from '../counter/dev-seed.js';
+import { DEV_IMEIS } from '../counter/dev-seed.js';
 import { TEST_SHOP } from '../counter/test-fixtures.js';
 import { allMigrationsSql } from './migrations.js';
 import { base32Decode, codeForStep, stepAt } from './totp.js';
@@ -25,11 +26,13 @@ if (!baseUrl || !/stockroom_dev|stockroom_test/.test(baseUrl)) throw new Error('
 const run = randomUUID().slice(0, 8);
 const schema = `rehearsal_${run}`;
 const databaseUrl = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}options=${encodeURIComponent(`-c search_path=${schema}`)}`;
-const deviceId = `rehearsal-${run}`;
+let deviceId = ''; // chosen by the counter itself when it connects
 const branchId = 'branch-a';
 const ownerEmail = `rehearsal-${run}@example.com`;
 const ownerPassword = randomBytes(12).toString('base64url');
 const ownerKey = randomBytes(32).toString('base64');
+const pin = () => String(100_000 + Math.floor(Math.random() * 900_000));
+const STAFF = { owner: { name: 'Rehearsal Counter Owner', pin: pin() }, cashier: { name: 'Rehearsal Cashier', pin: pin() } };
 const port = 3100 + Math.floor(Math.random() * 800);
 const profile = mkdtempSync(join(tmpdir(), `stockroom-rehearsal-${run}-`));
 const serverLog = join(profile, 'sync-server.log');
@@ -48,7 +51,6 @@ const step = (text: string) => {
 
 // --- Counter: fictional dev profile, renamed (before any sale) to a device ID unique to this run.
 writeFileSync(shopFile, JSON.stringify(TEST_SHOP));
-await seedDevCounter(profile);
 const counterPath = join(profile, 'counter.db');
 const onCounterDb = <T>(work: (counter: DatabaseSync) => T): T => {
   const counter = new DatabaseSync(counterPath);
@@ -58,7 +60,6 @@ const onCounterDb = <T>(work: (counter: DatabaseSync) => T): T => {
     counter.close();
   }
 };
-onCounterDb(counter => counter.prepare('UPDATE devices SET id = ?').run(deviceId));
 const runCommand = (args: string[]) => new Promise<string>((resolve, reject) => {
   const child = spawn(process.execPath, ['--import', 'tsx', ...args], { env: { ...process.env, DATABASE_URL: databaseUrl } });
   let output = '';
@@ -100,16 +101,20 @@ const counterSecret = () => application!.evaluate(({ safeStorage }, file) => {
   const fs = process.getBuiltinModule('node:fs');
   return safeStorage.decryptString(Buffer.from((JSON.parse(fs.readFileSync(file, 'utf8')) as { secret: string }).secret, 'base64'));
 }, join(profile, 'sync.json'));
-async function openCounter(staff: 'Demo Owner' | 'Demo Cashier'): Promise<Page> {
+async function launchCounter(): Promise<Page> {
   application = await electron.launch({ args: ['.', '--counter'], env: { ...process.env, STOCKROOM_PROFILE_DIR: profile, STOCKROOM_SHOP_PROFILE: shopFile } });
   const page = await application.firstWindow();
   currentPage = page;
+  return page;
+}
+async function signInAs(page: Page, staff: { name: string; pin: string }): Promise<Page> {
   await page.getByRole('heading', { name: 'Who is billing?' }).waitFor();
-  await page.getByRole('button', { name: staff }).click();
-  await page.keyboard.type(DEV_STAFF.find(member => member.name === staff)!.pin, { delay: 40 });
+  await page.getByRole('button', { name: staff.name }).click({ timeout: 20_000 });
+  await page.keyboard.type(staff.pin, { delay: 40 });
   await page.getByRole('searchbox', { name: 'Search products' }).waitFor();
   return page;
 }
+const openCounter = async (staff: { name: string; pin: string }) => signInAs(await launchCounter(), staff);
 async function closeCounter(): Promise<void> {
   await application?.close();
   application = undefined;
@@ -169,9 +174,68 @@ async function waitForCentralSales(count: number): Promise<void> {
 }
 
 try {
-  // A. Before connecting, the owner sets up products, receives a phone and bills; everything waits on the laptop.
-  let page = await openCounter('Demo Owner');
-  await strip(page, /^Not connected to server$/);
+  // A. The owner sets up sign-in, adds the counter's staff with their PINs, and makes a connection code, in a real browser.
+  await startServer();
+  const linkOutput = await runCommand(['src/server/admin.ts', 'owner-link', '--email', ownerEmail, '--name', 'Rehearsal Owner', '--url', `http://127.0.0.1:${port}`]);
+  const setupLink = /http:\/\/\S+#setup=[\w-]+/.exec(linkOutput)?.[0];
+  assert.ok(setupLink, 'owner-link printed a setup link');
+  browser = await chromium.launch();
+  const owner = await browser.newPage();
+  await owner.goto(setupLink);
+  const totpKey = (await owner.getByTestId('totp-secret').innerText()).replace(/\s/g, '');
+  const totp = (offset = 0) => codeForStep(base32Decode(totpKey), stepAt(Date.now()) + offset);
+  await owner.getByLabel('New password (at least 12 characters)').fill(ownerPassword);
+  await owner.getByLabel('Password again').fill(ownerPassword);
+  await owner.getByLabel('Code from the authenticator app').fill(totp());
+  await owner.getByRole('button', { name: 'Finish setup' }).click();
+  await owner.getByRole('heading', { name: 'All set' }).waitFor();
+  await owner.getByRole('button', { name: 'Go to sign-in' }).click();
+  await owner.getByLabel('Email').fill(ownerEmail);
+  await owner.getByLabel('Password').fill(ownerPassword);
+  await owner.getByLabel('Code from the authenticator app').fill(totp(1)); // the setup code's step is spent; the next step is accepted
+  await owner.getByRole('button', { name: 'Sign in' }).click();
+  await owner.getByRole('heading', { name: 'Connect a counter' }).waitFor();
+  await owner.getByRole('button', { name: 'Staff', exact: true }).click();
+  for (const [member, role] of [[STAFF.owner, 'owner'], [STAFF.cashier, 'cashier']] as const) {
+    const add = owner.getByRole('form', { name: 'Add staff' });
+    await add.getByLabel('Name').fill(member.name);
+    await add.getByLabel('Role').selectOption(role);
+    await add.getByLabel('6-digit counter PIN').fill(member.pin);
+    await add.getByLabel('PIN again').fill(member.pin);
+    await add.getByRole('button', { name: 'Add staff' }).click();
+    await owner.getByText(`${member.name} added.`).waitFor();
+  }
+  await owner.getByRole('button', { name: 'Counters' }).click();
+  await owner.getByRole('button', { name: 'Make a connection code' }).click();
+  const enrolmentCode = await owner.getByTestId('enrolment-code').innerText();
+  assert.match(enrolmentCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  step(`Owner set up password + authenticator and signed in, in a real browser; added a counter owner and a cashier with PINs on the Staff page; made connection code ${enrolmentCode} for Branch A`);
+
+  // B. A brand-new counter connects first, then downloads its staff, who sign in with the owner's PINs.
+  let page = await launchCounter();
+  const connect = page.getByRole('form', { name: 'Connect this counter' });
+  await connect.getByLabel('Server address').fill(`http://127.0.0.1:${port}`);
+  await connect.getByLabel('Connection code').fill('ZZZZ-ZZZZ');
+  await connect.getByRole('button', { name: 'Connect' }).click();
+  await connect.getByRole('alert').filter({ hasText: 'wrong, expired or already used' }).waitFor();
+  await stopServer('SIGINT');
+  await connect.getByLabel('Connection code').fill(enrolmentCode);
+  await connect.getByRole('button', { name: 'Connect' }).click();
+  await connect.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
+  await startServer();
+  await connect.getByRole('button', { name: 'Connect' }).click();
+  await signInAs(page, STAFF.owner);
+  deviceId = onCounterDb(counter => String(counter.prepare('SELECT id FROM devices').get()!.id));
+  assert.equal(onCounterDb(counter => String(counter.prepare('SELECT branch_code FROM devices').get()!.branch_code)), 'A');
+  await strip(page, /^Synced at [^·]+$/);
+  const secret = await counterSecret();
+  assert.ok(!readFileSync(join(profile, 'sync.json'), 'utf8').includes(secret), 'device secret is stored encrypted');
+  await owner.reload();
+  await owner.getByRole('cell', { name: deviceId }).waitFor();
+  assert.equal(await owner.getByRole('row', { name: new RegExp(deviceId) }).getByText('Syncing').count(), 1);
+  step(`New counter connected first with the code (a wrong code and a down server were refused), took Branch A from the server, downloaded both staff, and the counter owner signed in with the PIN set in the owner app; owner app lists ${deviceId} as syncing`);
+
+  // C. Online: the counter owner sets up products, receives a phone and bills; everything reaches the server by itself.
   await addProduct(page, { name: 'Rehearsal cable', price: '199', hsn: '8544', barcode: '2000001000991', opening: '10' });
   await addProduct(page, { name: 'Rehearsal phone', price: '12999', hsn: '8517', imeis: true });
   await page.getByRole('searchbox', { name: 'Find product to receive' }).fill('Rehearsal phone');
@@ -194,56 +258,9 @@ try {
   await scan(page, DEV_IMEIS[7]);
   await page.getByLabel('IMEIs of Rehearsal phone').filter({ hasText: DEV_IMEIS[7] }).waitFor();
   invoices.push(await completeSale(page, 'UPI'));
-  await strip(page, /^Not connected to server · 5 waiting$/);
-  step(`Owner added a cable (barcode, opening stock) and an IMEI phone, received the phone, and billed ${invoices.join(', ')} before connecting: "Not connected · 5 waiting"`);
-
-  // B. The owner sets up sign-in in a browser, makes a connection code, and connects the counter with it.
-  await startServer();
-  const linkOutput = await runCommand(['src/server/admin.ts', 'owner-link', '--email', ownerEmail, '--name', 'Rehearsal Owner', '--url', `http://127.0.0.1:${port}`]);
-  const setupLink = /http:\/\/\S+#setup=[\w-]+/.exec(linkOutput)?.[0];
-  assert.ok(setupLink, 'owner-link printed a setup link');
-  browser = await chromium.launch();
-  const owner = await browser.newPage();
-  await owner.goto(setupLink);
-  const totpKey = (await owner.getByTestId('totp-secret').innerText()).replace(/\s/g, '');
-  const totp = (offset = 0) => codeForStep(base32Decode(totpKey), stepAt(Date.now()) + offset);
-  await owner.getByLabel('New password (at least 12 characters)').fill(ownerPassword);
-  await owner.getByLabel('Password again').fill(ownerPassword);
-  await owner.getByLabel('Code from the authenticator app').fill(totp());
-  await owner.getByRole('button', { name: 'Finish setup' }).click();
-  await owner.getByRole('heading', { name: 'All set' }).waitFor();
-  await owner.getByRole('button', { name: 'Go to sign-in' }).click();
-  await owner.getByLabel('Email').fill(ownerEmail);
-  await owner.getByLabel('Password').fill(ownerPassword);
-  await owner.getByLabel('Code from the authenticator app').fill(totp(1)); // the setup code's step is spent; the next step is accepted
-  await owner.getByRole('button', { name: 'Sign in' }).click();
-  await owner.getByRole('heading', { name: 'Connect a counter' }).waitFor();
-  await owner.getByRole('button', { name: 'Make a connection code' }).click();
-  const enrolmentCode = await owner.getByTestId('enrolment-code').innerText();
-  assert.match(enrolmentCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-  step(`Owner set up password + authenticator from a one-time link and signed in, in a real browser; made connection code ${enrolmentCode} for Branch A`);
-
-  await page.getByRole('button', { name: 'Connect to server' }).click();
-  const form = page.getByRole('form', { name: 'Connect to server' });
-  assert.equal(await form.getByTestId('device-id').innerText(), deviceId);
-  await form.getByLabel('Server address').fill(`http://127.0.0.1:${port}`);
-  await form.getByLabel('Connection code').fill('ZZZZ-ZZZZ');
-  await form.getByRole('button', { name: 'Connect', exact: true }).click();
-  await form.getByRole('alert').filter({ hasText: 'wrong, expired or already used' }).waitFor();
-  await stopServer('SIGINT');
-  await form.getByLabel('Connection code').fill(enrolmentCode);
-  await form.getByRole('button', { name: 'Connect', exact: true }).click();
-  await form.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
-  await startServer();
-  await form.getByRole('button', { name: 'Connect', exact: true }).click();
-  await strip(page, /^Synced at [^·]+$/);
   await waitForCentralSales(2);
-  const secret = await counterSecret();
-  assert.ok(!readFileSync(join(profile, 'sync.json'), 'utf8').includes(secret), 'device secret is stored encrypted');
-  await owner.reload();
-  await owner.getByRole('cell', { name: deviceId }).waitFor();
-  assert.equal(await owner.getByRole('row', { name: new RegExp(deviceId) }).getByText('Syncing').count(), 1);
-  step('Counter connected in its own screen with the code: a wrong code and the server being down were refused; then all 5 waiting changes synced, the secret is stored encrypted, and the owner app lists the counter as syncing');
+  await strip(page, /^Synced at [^·]+$/);
+  step(`Counter owner added a cable (barcode, opening stock) and an IMEI phone, received the phone, and billed ${invoices.join(', ')} (customer with WhatsApp consent, the phone); all synced by themselves`);
 
   // C. Stock correction, price edit and a cash sale at the new price, each syncing straight away.
   await page.getByRole('button', { name: 'Stock', exact: true }).click();
@@ -273,7 +290,7 @@ try {
   invoices.push(await sellCable(page));
   await strip(page, /^Offline · 1 waiting/);
   await closeCounter();
-  page = await openCounter('Demo Cashier');
+  page = await openCounter(STAFF.cashier);
   await strip(page, /^Offline · 1 waiting/);
   await startServer();
   await page.getByRole('button', { name: 'Sync now' }).click();
@@ -284,7 +301,7 @@ try {
   // E. Lost acknowledgement: the counter resends everything it has.
   await closeCounter();
   onCounterDb(counter => counter.exec('UPDATE outbox SET acknowledged_at = NULL'));
-  page = await openCounter('Demo Cashier');
+  page = await openCounter(STAFF.cashier);
   await page.getByRole('button', { name: 'Sync now' }).click();
   await strip(page, /^Synced at [^·]+$/);
   assert.equal(await centralSaleCount(), 4);
@@ -322,12 +339,22 @@ try {
   assert.equal(resolved.length, 1);
   assert.equal(resolved[0]!.resolved_by, 'Rehearsal Owner');
   assert.ok(resolved[0]!.resolved_by_owner_id);
+  step(`Gap operation paused the counter ("Sync paused – contact the owner"); the owner app showed it Paused, the owner resolved it on Sync issues (recorded as Rehearsal Owner), and ${invoices[4]} synced on Sync now; stock still matches`);
+
+  // H. The owner deactivates the cashier, who is signed in on the counter: at the next sync the counter signs them out.
+  await owner.getByRole('button', { name: 'Staff', exact: true }).click();
+  await owner.getByRole('row', { name: new RegExp(STAFF.cashier.name) }).getByRole('button', { name: 'Deactivate' }).click();
+  await owner.getByText(`${STAFF.cashier.name} deactivated`).waitFor();
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  await page.getByRole('heading', { name: 'Who is billing?' }).waitFor({ timeout: 20_000 });
+  await page.getByRole('button', { name: STAFF.owner.name }).waitFor();
+  assert.equal(await page.getByRole('button', { name: STAFF.cashier.name }).count(), 0);
   await owner.getByRole('button', { name: 'Sign out' }).click();
   await owner.getByRole('heading', { name: 'Owner sign-in' }).waitFor();
   await closeCounter();
-  step(`Gap operation paused the counter ("Sync paused – contact the owner"); the owner app showed it Paused, the owner resolved it on Sync issues (recorded as Rehearsal Owner), and ${invoices[4]} synced on Sync now; stock still matches`);
+  step('Owner deactivated the cashier in the owner app while they were signed in; at the next sync the counter signed them out and no longer lists them');
 
-  // G. Both logs explain every request, and nothing sensitive is in them or on the server.
+  // I. Both logs explain every request, and nothing sensitive is in them or on the server.
   await stopServer('SIGINT');
   const parse = (file: string) => readFileSync(file, 'utf8').trim().split('\n').flatMap(line => {
     try {
@@ -346,19 +373,19 @@ try {
   for (const id of counterRequests) assert.ok(serverLines.some(line => line.message === 'http.request' && line.requestId === id), `counter request ${id} is in the server log`);
   assert.ok(unanswered.length >= 2 && unanswered.every(line => typeof line.requestId === 'string' && JSON.stringify(line.error).includes('ECONNREFUSED')),
     'unanswered requests are logged with their request ID and the real reason (ECONNREFUSED)');
-  for (const event of ['counter.started', 'sync.connect_failed', 'sync.connected', 'sync.pushed', 'sync.failed', 'sync.state', 'counter.stopped']) {
+  for (const event of ['counter.started', 'sync.connect_failed', 'sync.connected', 'sync.pushed', 'sync.pulled', 'sync.failed', 'sync.state', 'session.ended_by_sync', 'counter.stopped']) {
     assert.ok(counterLines.some(line => line.event === event), `counter log has ${event}`);
   }
   assert.ok(counterLines.some(line => line.event === 'sync.state' && line.to === 'paused'));
   assert.ok(serverLines.some(line => line.message === 'sync.queue_paused' && line.requestId === badRequest));
-  for (const event of ['owner.setup_completed', 'owner.signed_in', 'enrolment.code_created', 'enrolment.failed', 'enrolment.completed', 'sync.issue_resolved', 'owner.signed_out']) {
+  for (const event of ['owner.setup_completed', 'owner.signed_in', 'staff.created', 'staff.updated', 'enrolment.code_created', 'enrolment.failed', 'enrolment.completed', 'sync.pulled', 'sync.issue_resolved', 'owner.signed_out']) {
     assert.ok(serverLines.some(line => line.message === event), `server log has ${event}`);
   }
   const centralText = JSON.stringify([
     (await central.query('SELECT * FROM sale WHERE device_id = $1', [deviceId])).rows,
     (await central.query('SELECT * FROM sync_issue WHERE device_id = $1', [deviceId])).rows,
   ]);
-  for (const sensitive of ['9876543210', 'Rehearsal Customer', secret, ownerPassword, totpKey, ownerEmail, enrolmentCode.replace('-', ''), setupLink.split('#setup=')[1]!]) {
+  for (const sensitive of ['9876543210', 'Rehearsal Customer', secret, 'pin-scrypt', ownerPassword, totpKey, ownerEmail, enrolmentCode.replace('-', ''), setupLink.split('#setup=')[1]!]) {
     for (const [name, text] of [['server log', readFileSync(serverLog, 'utf8')], ['counter log', readFileSync(counterLog, 'utf8')], ['central database', centralText]] as const) {
       assert.ok(!text.includes(sensitive), `${name} has no ${sensitive}`);
     }

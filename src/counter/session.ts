@@ -50,6 +50,13 @@ export function createCounterSession(database: DatabaseSync, shop: ShopProfile, 
       return user;
     },
     signedIn: (): boolean => actor !== null,
+    signedInUserId: (): string | null => actor?.userId ?? null,
+    /** Grants are read once at sign-in, so a changed or deactivated user must sign in again for the change to apply. */
+    endSessionIfChanged(staffIds: readonly string[]): boolean {
+      if (!actor || !staffIds.includes(actor.userId)) return false;
+      actor = null;
+      return true;
+    },
     signOut(): void {
       actor = null;
     },

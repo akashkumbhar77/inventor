@@ -1,23 +1,21 @@
 import { useState } from 'react';
 import { counterApi } from './api.js';
 
-/** First run only: choose this counter's branch and create the owner. The main process refuses it once the counter is set up. */
+/**
+ * A new counter connects first (decided 2026-11-30): the owner's connection code sets its branch, and its staff come
+ * from the owner app. Needs the server reachable once.
+ */
 export function Setup({ onDone }: { onDone: () => void }) {
-  const [branchCode, setBranchCode] = useState<'A' | 'B' | null>(null);
-  const [ownerName, setOwnerName] = useState('');
-  const [pin, setPin] = useState('');
-  const [confirm, setConfirm] = useState('');
+  const [server, setServer] = useState('');
+  const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const pinValid = /^\d{6}$/.test(pin);
-  const ready = branchCode !== null && ownerName.trim() !== '' && pinValid && pin === confirm;
 
-  const save = async () => {
-    if (!ready) return;
+  const connect = async () => {
     setBusy(true);
     setError('');
     try {
-      await counterApi.setup({ branchCode, ownerName: ownerName.trim(), pin });
+      await counterApi.connectSync(server, code);
       onDone();
     } catch (e) {
       setError((e as Error).message);
@@ -27,26 +25,18 @@ export function Setup({ onDone }: { onDone: () => void }) {
 
   return (
     <main className="signin">
-      <form className="stock-form" aria-label="Set up this counter" onSubmit={event => { event.preventDefault(); void save(); }}>
-        <h1>Set up this counter</h1>
-        <p className="hint">Done once per laptop. The branch cannot be changed later.</p>
-        <div className="method-buttons two" role="group" aria-label="Branch">
-          <button type="button" aria-pressed={branchCode === 'A'} onClick={() => setBranchCode('A')}>Branch A (bills A/…)</button>
-          <button type="button" aria-pressed={branchCode === 'B'} onClick={() => setBranchCode('B')}>Branch B (bills B/…)</button>
-        </div>
-        <label className="field">Owner's name<input value={ownerName} maxLength={60} autoComplete="off" onChange={e => setOwnerName(e.target.value)} /></label>
-        <div className="form-row">
-          <label className="field">Owner's 6-digit PIN
-            <input type="password" inputMode="numeric" maxLength={6} autoComplete="new-password" value={pin} aria-invalid={pin !== '' && !pinValid} onChange={e => setPin(e.target.value.replace(/\D/g, ''))} />
-          </label>
-          <label className="field">PIN again
-            <input type="password" inputMode="numeric" maxLength={6} autoComplete="new-password" value={confirm} aria-invalid={confirm.length === 6 && confirm !== pin} onChange={e => setConfirm(e.target.value.replace(/\D/g, ''))} />
-          </label>
-        </div>
-        {confirm.length === 6 && confirm !== pin && <p className="counter-error" role="alert">The PINs do not match.</p>}
+      <form className="stock-form" aria-label="Connect this counter" onSubmit={event => { event.preventDefault(); void connect(); }}>
+        <h1>Connect this counter</h1>
+        <p className="hint">In the owner app, add the staff who will use this counter (at least one owner), then open Counters and choose <strong>Make a connection code</strong> for this branch. Enter what it shows.</p>
+        <label className="field">Server address
+          <input autoComplete="off" spellCheck={false} placeholder="http://192.168.1.10:3100" value={server} onChange={e => setServer(e.target.value)} />
+        </label>
+        <label className="field">Connection code
+          <input autoComplete="off" spellCheck={false} placeholder="ABCD-2345" maxLength={20} value={code} onChange={e => setCode(e.target.value.toUpperCase())} />
+        </label>
         {error && <p className="counter-error" role="alert">{error}</p>}
         <div className="form-actions">
-          <button type="submit" className="big-button primary" disabled={!ready || busy}>{busy ? 'Setting up…' : 'Set up counter'}</button>
+          <button type="submit" className="big-button primary" disabled={busy || server.trim() === '' || code.trim() === ''}>{busy ? 'Connecting…' : 'Connect'}</button>
         </div>
       </form>
     </main>

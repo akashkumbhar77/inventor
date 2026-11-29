@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
@@ -9,7 +10,7 @@ import { createSyncRunner } from '../counter/sync-runner.js';
 import { sendBillEmail, type EmailConfig } from '../counter/email.js';
 import type { ShopProfile } from '../counter/invoice.js';
 import { createCounterSession } from '../counter/session.js';
-import { BRANCH_CODES, isProvisioned, provisionCounter } from '../counter/provision.js';
+import { BRANCH_CODES, isProvisioned } from '../counter/provision.js';
 import { createSyncConfigStore } from './sync-config.js';
 
 const ORIGIN = 'stockroom://app/';
@@ -96,8 +97,28 @@ export function registerCounter(): () => void {
   const session = createCounterSession(database, shop);
   const device = () => database.prepare('SELECT id, branch_id FROM devices').get() as { id: string; branch_id: string } | undefined;
   const syncConfig = createSyncConfigStore(userData, log);
+  const pendingDeviceId = (): string => {
+    database.prepare("INSERT INTO sync_state (key, value) VALUES ('pending_device_id', ?) ON CONFLICT (key) DO NOTHING").run(randomUUID());
+    return String(database.prepare("SELECT value FROM sync_state WHERE key = 'pending_device_id'").get()!.value);
+  };
+  /** Records this counter's identity and branch as the server registered them. */
+  const provisionFromServer = (deviceId: string, branchId: string): void => {
+    const branchCode = /^branch-([a-z])$/.exec(branchId)?.[1]?.toUpperCase();
+    if (!branchCode || !(BRANCH_CODES as readonly string[]).includes(branchCode)) throw new Error(`The server put this counter on an unknown branch (${branchId})`);
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      if (!isProvisioned(database)) database.prepare('INSERT INTO devices (id, branch_id, branch_code, last_seen_at) VALUES (?, ?, ?, ?)').run(deviceId, branchId, branchCode, Date.now());
+      database.exec('COMMIT');
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+  };
   const sync = createSyncRunner({
     database, log,
+    onStaffChanged: staffIds => {
+      if (session.endSessionIfChanged(staffIds)) log('info', 'session.ended_by_sync', { reason: 'signed-in staff record changed on the server' });
+    },
     target: () => {
       const config = syncConfig.load();
       const current = device();
@@ -115,8 +136,6 @@ export function registerCounter(): () => void {
     : null;
 
   handle('counter:shop', none, () => ({ ...shop, testMode: session.testMode(), emailEnabled: email !== null, provisioned: isProvisioned(database) }));
-  handle('counter:setup', z.object({ branchCode: z.enum(BRANCH_CODES), ownerName: z.string().min(1).max(60), pin: z.string().regex(/^\d{6}$/) }).strict(),
-    input => provisionCounter(database, input, Date.now()));
   handle('counter:users', none, () => session.users());
   handle('counter:signIn', z.object({ userId: id, pin: z.string().regex(/^\d{6}$/) }).strict(), input => session.signIn(input.userId, input.pin));
   handle('counter:signOut', none, () => session.signOut());
@@ -126,25 +145,28 @@ export function registerCounter(): () => void {
     sync.nudge();
     return result;
   });
-  handle('counter:syncStatus', none, () => ({ ...sync.status(), deviceId: device()?.id ?? null, server: syncConfig.load()?.url ?? null }));
+  handle('counter:syncStatus', none, () => ({ ...sync.status(), deviceId: device()?.id ?? null, server: syncConfig.load()?.url ?? null, signedInUserId: session.signedInUserId() }));
   handle('counter:syncNow', none, async () => {
     // Any signed-in role may retry: sync moves no business data that role could not already see.
     if (!session.signedIn()) throw new Error('Sign in first');
     await sync.syncNow();
   });
   handle('counter:connectSync', z.object({ server: z.string().min(1).max(200), code: z.string().min(4).max(20) }).strict(), async ({ server, code }) => {
-    const user = session.authorize('users.manage', 'Only the owner can connect this counter to the server');
     const current = device();
-    if (!current) throw new Error('Counter is not provisioned');
+    // Connect-first: a counter with no staff yet is set up by the owner's code alone. Once it has staff, only the owner may reconnect it.
+    const userId = current && session.users().length > 0 ? session.authorize('users.manage', 'Only the owner can connect this counter to the server').userId : null;
     const url = parseServerAddress(server, session.testMode());
+    // The ID is kept before the server sees it, so a connect interrupted after the server registered it can simply be retried.
+    const deviceId = current ? String(current.id) : pendingDeviceId();
     try {
-      const secret = await enrolCounter({ url, deviceId: String(current.id), branchId: String(current.branch_id), code, appVersion: app.getVersion() });
+      const enrolled = await enrolCounter({ url, deviceId, branchId: current ? String(current.branch_id) : undefined, code, appVersion: app.getVersion() });
+      if (!current) provisionFromServer(deviceId, enrolled.branchId);
       // The secret was just issued, so this mainly proves the round trip; it also catches a server on another branch.
-      const checked = await checkConnection({ url, secret, deviceId: String(current.id) }, String(current.branch_id));
-      syncConfig.save({ url, secret });
-      log('info', 'sync.connected', { userId: user.userId, server: url, deviceId: current.id, serverLastSequence: checked.lastSequence, serverPaused: checked.paused });
+      const checked = await checkConnection({ url, secret: enrolled.secret, deviceId }, enrolled.branchId);
+      syncConfig.save({ url, secret: enrolled.secret });
+      log('info', 'sync.connected', { userId, server: url, deviceId, branchId: enrolled.branchId, newCounter: !current, serverLastSequence: checked.lastSequence, serverPaused: checked.paused });
     } catch (error) {
-      log('warn', 'sync.connect_failed', { userId: user.userId, server: url, deviceId: current.id, requestId: error instanceof ConnectionCheckError ? error.requestId : null, error: describeError(error) });
+      log('warn', 'sync.connect_failed', { userId, server: url, deviceId, requestId: error instanceof ConnectionCheckError ? error.requestId : null, error: describeError(error) });
       throw new Error(error instanceof ConnectionCheckError ? error.message : (error as Error).message);
     }
     sync.nudge();

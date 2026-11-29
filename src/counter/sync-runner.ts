@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { describeError, type CounterLog } from './log.js';
-import { pushOutbox, SyncHttpError, SyncNetworkError, type SyncTarget } from './sync-client.js';
+import { pullChanges, pushOutbox, SyncHttpError, SyncNetworkError, type SyncTarget } from './sync-client.js';
 
 /** What the status strip shows. `syncing` is transient; the others are where a round ends. */
 export type SyncState = 'not_connected' | 'syncing' | 'synced' | 'offline' | 'paused' | 'refused' | 'error';
@@ -32,6 +32,8 @@ export function createSyncRunner(options: {
   random?: () => number;
   schedule?: (run: () => void, ms: number) => unknown;
   cancel?: (handle: unknown) => void;
+  /** Staff records that changed in a pull (the session signs out an affected user). */
+  onStaffChanged?: (staffIds: string[]) => void;
 }) {
   const now = options.now ?? Date.now;
   const random = options.random ?? Math.random;
@@ -89,6 +91,14 @@ export function createSyncRunner(options: {
       if (summary.sent > 0) {
         log('info', 'sync.pushed', { requestIds: summary.requestIds, sent: summary.sent, acknowledged: summary.acknowledged, paused: summary.paused, durationMs: now() - started, server: target.url });
       }
+      // Downloads run even while pushes are paused, so a deactivated staff member still reaches this counter.
+      const pulled = await pullChanges(database, target, { fetch: options.fetch, now });
+      if (stopped) return;
+      if (pulled.applied > 0) {
+        log('info', 'sync.pulled', { requestIds: pulled.requestIds, applied: pulled.applied, staffIds: pulled.staffIds });
+        options.onStaffChanged?.(pulled.staffIds);
+      }
+      if (pulled.unknownKind) log('warn', 'sync.pull_stopped', { kind: pulled.unknownKind, reason: 'This app version does not understand this change; update the app' });
       if (summary.paused) {
         requestId = summary.requestIds.at(-1) ?? null;
         settle('paused', { requestId });

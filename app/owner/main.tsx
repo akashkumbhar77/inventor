@@ -7,6 +7,7 @@ import { Counters } from './Counters.js';
 import { Issues } from './Issues.js';
 import { Setup } from './Setup.js';
 import { SignIn } from './SignIn.js';
+import { Staff } from './Staff.js';
 import './owner.css';
 
 // The setup token arrives in the #fragment (never sent to the server or logs). Read it once, then remove it from the address bar.
@@ -16,7 +17,7 @@ if (setupToken) history.replaceState(null, '', window.location.pathname);
 function OwnerApp() {
   const [owner, setOwner] = useState<Owner | null | undefined>(undefined);
   const [setup, setSetup] = useState(setupToken);
-  const [tab, setTab] = useState<'counters' | 'issues'>('counters');
+  const [tab, setTab] = useState<'counters' | 'staff' | 'issues'>('counters');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -39,6 +40,7 @@ function OwnerApp() {
         <strong>Stockroom owner</strong>
         <nav aria-label="Pages">
           <button type="button" aria-current={tab === 'counters' ? 'page' : undefined} onClick={() => setTab('counters')}>Counters</button>
+          <button type="button" aria-current={tab === 'staff' ? 'page' : undefined} onClick={() => setTab('staff')}>Staff</button>
           <button type="button" aria-current={tab === 'issues' ? 'page' : undefined} onClick={() => setTab('issues')}>Sync issues</button>
         </nav>
         <span className="who">
@@ -47,7 +49,7 @@ function OwnerApp() {
         </span>
       </header>
       <main className="page">
-        {tab === 'counters' ? <Counters onError={onError} /> : <Issues onError={onError} />}
+        {tab === 'counters' ? <Counters onError={onError} /> : tab === 'staff' ? <Staff onError={onError} /> : <Issues onError={onError} />}
       </main>
     </>
   );

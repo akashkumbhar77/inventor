@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { counterApi, type CounterSyncStatus } from './api.js';
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
@@ -18,7 +18,7 @@ function describe(status: CounterSyncStatus): string {
 }
 
 /** Always-visible sync state (FR-15). Billing never waits for sync; this only reports it. */
-export function SyncStatus({ signedIn, canConnect }: { signedIn: boolean; canConnect: boolean }) {
+export function SyncStatus({ signedIn, canConnect, onSessionEnded }: { signedIn: boolean; canConnect: boolean; onSessionEnded: () => void }) {
   const [status, setStatus] = useState<CounterSyncStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [server, setServer] = useState('');
@@ -26,9 +26,25 @@ export function SyncStatus({ signedIn, canConnect }: { signedIn: boolean; canCon
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  // Each reading is tagged with the sign-in state it was requested under, so a reading taken before a sign-in can
+  // never be mistaken for "sync ended the session".
+  const generation = useRef(0);
+  const [reading, setReading] = useState<{ status: CounterSyncStatus; generation: number } | null>(null);
   const refresh = useCallback(() => {
-    counterApi.syncStatus().then(setStatus, () => undefined);
+    const asked = generation.current;
+    counterApi.syncStatus().then(next => {
+      setStatus(next);
+      setReading({ status: next, generation: asked });
+    }, () => undefined);
   }, []);
+  useEffect(() => {
+    generation.current += 1;
+    refresh();
+  }, [signedIn, refresh]);
+  // Sync ended the session (this person's access changed on the server): back to the sign-in screen.
+  useEffect(() => {
+    if (signedIn && reading && reading.generation === generation.current && reading.status.signedInUserId === null) onSessionEnded();
+  }, [signedIn, reading, onSessionEnded]);
   useEffect(() => {
     refresh();
     const timer = window.setInterval(refresh, 3000);
