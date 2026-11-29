@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TLSSocket } from 'node:tls';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import {
-  BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, HttpException, Param, Post, Req, Res, ServiceUnavailableException,
+  BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, HttpException, Param, Post, Query, Req, Res, ServiceUnavailableException,
   UnauthorizedException, type LoggerService,
 } from '@nestjs/common';
 import { z } from 'zod';
@@ -12,6 +12,7 @@ import {
   authenticateOwner, BRANCHES, completeSetup, createEnrolmentCode, enrolDevice, EnrolmentError, listCounters, OWNER_LIMITS, OwnerAuthError, OwnerInputError,
   revokeCounter, signIn, signOut, startSetup, type OwnerView,
 } from './owner.js';
+import { createProductCommand, listProducts, productChangesSchema } from './products.js';
 import { createStaff, listStaff, STAFF_ROLES, updateStaff } from './staff.js';
 import { listOpenIssues, resolveIssue, type SyncDatabase } from './sync.js';
 
@@ -241,6 +242,26 @@ export function ownerControllers(options: { db: SyncDatabase; logger: LoggerServ
           requestId: request.requestId, ownerId: owner(request).id, staffId, changed: Object.keys(input), role: updated.role, branchIds: updated.branchIds, active: updated.active,
         });
         return updated;
+      } catch (error) {
+        return inputError(error, request.requestId);
+      }
+    }
+
+    @Get('products')
+    products(@Req() request: OwnerRequest, @Query('branchId') branchId: string | undefined) {
+      if (!(BRANCHES as readonly string[]).includes(branchId ?? '')) throw new BadRequestException({ code: 'OWNER_INVALID', message: 'Choose branch A or B.', requestId: request.requestId });
+      return listProducts(db, branchId!);
+    }
+
+    /** D9: the owner's change goes to that branch's counters as a command; they apply it at their next sync, never mid-bill. */
+    @Post('products/edit')
+    @HttpCode(201)
+    async editProduct(@Req() request: OwnerRequest, @Body() body: unknown) {
+      const input = parse(z.strictObject({ branchId: z.enum(BRANCHES), sku: z.string().min(1).max(100), changes: productChangesSchema }), body, request.requestId);
+      try {
+        const command = await createProductCommand(db, { ...input, ownerId: owner(request).id, now: now() });
+        logger.log('product.command_created', { requestId: request.requestId, ownerId: owner(request).id, commandId: command.id, branchId: input.branchId, sku: input.sku, fields: Object.keys(input.changes) });
+        return command;
       } catch (error) {
         return inputError(error, request.requestId);
       }

@@ -312,6 +312,36 @@ try {
   assert.match(await runCommand(['src/server/admin.ts', 'check-balances']), /All balances match the ledger/);
   step(`Lost acknowledgement: all 9 changes resent, none duplicated; all 9 applied with no flags; the server's stock equals the counter's (${JSON.stringify(counterStock())}) and check-balances agrees`);
 
+  // E2. D9: the owner changes a price in the owner app while the cashier has that item in an open bill.
+  await owner.getByRole('button', { name: 'Products' }).click();
+  await owner.getByRole('row', { name: /Rehearsal cable/ }).getByRole('button', { name: 'Change…' }).click();
+  const change = owner.getByRole('form', { name: 'Change Rehearsal cable' });
+  await change.getByLabel('Price before GST ₹').fill('249');
+  await change.getByRole('button', { name: 'Send to counter' }).click();
+  await owner.getByText('Change to Rehearsal cable sent.', { exact: false }).waitFor();
+  await owner.getByRole('row', { name: /Rehearsal cable/ }).getByText('Waiting for the counter').waitFor();
+  await page.getByRole('searchbox', { name: 'Search products' }).fill('Rehearsal cable');
+  await page.getByRole('button', { name: 'Add Rehearsal cable' }).click(); // still at ₹219 on screen
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  await strip(page, /^Synced at [^·]+$/);
+  await page.getByRole('button', { name: 'UPI' }).click();
+  await page.getByRole('button', { name: /Complete sale/ }).click();
+  await page.getByRole('alert').filter({ hasText: 'The bill now shows the new price' }).waitFor();
+  await page.getByRole('button', { name: /Complete sale/ }).click();
+  const repriced = /[A-Z]\/\d{4}-\d{2}\/\d{4}/.exec(await page.getByTestId('invoice-number').innerText())?.[0];
+  assert.ok(repriced, 'bill completed after the price change');
+  invoices.push(repriced);
+  await page.getByRole('button', { name: 'New bill' }).click();
+  await waitForCentralSales(5);
+  const soldAt = (await central.query<{ price: number }>("SELECT l.unit_price_paise::int AS price FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE s.invoice_number = $1 AND s.device_id = $2", [repriced, deviceId])).rows;
+  assert.deepEqual(soldAt, [{ price: 24900 }]);
+  await owner.reload();
+  await owner.getByRole('button', { name: 'Products' }).click();
+  await owner.getByRole('row', { name: /Rehearsal cable/ }).getByText('Applied on the counter').waitFor();
+  await owner.getByRole('row', { name: /Rehearsal cable/ }).getByText('₹249.00').waitFor();
+  assert.deepEqual(await centralStock(), counterStock());
+  step(`Owner changed the cable to ₹249 in the owner app while the cashier had it in an open bill; after Sync now the sale was refused once, then ${repriced} completed at ₹249; the owner app shows the change applied and stock still matches`);
+
   // F. A bad operation pauses this counter; the owner sees it and resolves it in the owner app.
   const badRequest = randomUUID();
   const bad = await fetch(`http://127.0.0.1:${port}/sync/v1/operations`, {
@@ -333,13 +363,13 @@ try {
   await owner.getByText('No open issues.').waitFor();
   await page.getByRole('button', { name: 'Sync now' }).click();
   await strip(page, /^Synced at [^·]+$/);
-  await waitForCentralSales(5);
+  await waitForCentralSales(6);
   assert.deepEqual(await centralStock(), counterStock());
   const resolved = (await central.query<{ resolved_by: string; resolved_by_owner_id: string | null }>('SELECT resolved_by, resolved_by_owner_id FROM sync_issue WHERE device_id = $1', [deviceId])).rows;
   assert.equal(resolved.length, 1);
   assert.equal(resolved[0]!.resolved_by, 'Rehearsal Owner');
   assert.ok(resolved[0]!.resolved_by_owner_id);
-  step(`Gap operation paused the counter ("Sync paused – contact the owner"); the owner app showed it Paused, the owner resolved it on Sync issues (recorded as Rehearsal Owner), and ${invoices[4]} synced on Sync now; stock still matches`);
+  step(`Gap operation paused the counter ("Sync paused – contact the owner"); the owner app showed it Paused, the owner resolved it on Sync issues (recorded as Rehearsal Owner), and ${invoices[5]} synced on Sync now; stock still matches`);
 
   // H. The owner deactivates the cashier, who is signed in on the counter: at the next sync the counter signs them out.
   await owner.getByRole('button', { name: 'Staff', exact: true }).click();
@@ -378,7 +408,7 @@ try {
   }
   assert.ok(counterLines.some(line => line.event === 'sync.state' && line.to === 'paused'));
   assert.ok(serverLines.some(line => line.message === 'sync.queue_paused' && line.requestId === badRequest));
-  for (const event of ['owner.setup_completed', 'owner.signed_in', 'staff.created', 'staff.updated', 'enrolment.code_created', 'enrolment.failed', 'enrolment.completed', 'sync.pulled', 'sync.issue_resolved', 'owner.signed_out']) {
+  for (const event of ['owner.setup_completed', 'owner.signed_in', 'staff.created', 'staff.updated', 'product.command_created', 'enrolment.code_created', 'enrolment.failed', 'enrolment.completed', 'sync.pulled', 'sync.issue_resolved', 'owner.signed_out']) {
     assert.ok(serverLines.some(line => line.message === event), `server log has ${event}`);
   }
   const centralText = JSON.stringify([

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { editProduct } from './stock.js';
 
 export interface SyncTarget {
   /** Base URL of the central service, e.g. http://127.0.0.1:3100 */
@@ -110,6 +111,8 @@ export interface PullSummary {
   requestIds: string[];
   /** A change this app version does not understand stops the pull until the app is updated. */
   unknownKind: string | null;
+  /** Owner-app product changes applied (or reported back as rejected). */
+  productCommands: number;
 }
 
 /**
@@ -119,7 +122,7 @@ export interface PullSummary {
 export async function pullChanges(database: DatabaseSync, target: SyncTarget, options: { fetch?: typeof fetch; now?: () => number } = {}): Promise<PullSummary> {
   const send = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
-  const summary: PullSummary = { applied: 0, staffIds: [], requestIds: [], unknownKind: null };
+  const summary: PullSummary = { applied: 0, staffIds: [], requestIds: [], unknownKind: null, productCommands: 0 };
   const branchId = String(database.prepare('SELECT branch_id FROM devices').get()?.branch_id);
   for (;;) {
     const after = Number(database.prepare("SELECT value FROM sync_state WHERE key = 'downlink_cursor'").get()?.value ?? 0);
@@ -139,6 +142,14 @@ export async function pullChanges(database: DatabaseSync, target: SyncTarget, op
     if (!parsed.success) throw new SyncHttpError(response.status, 'UNEXPECTED_RESPONSE', requestId);
 
     for (const change of parsed.data.changes) {
+      if (change.kind === 'product.edit') {
+        const command = productCommandSchema.safeParse(change.payload);
+        if (!command.success) throw new SyncHttpError(response.status, 'UNEXPECTED_RESPONSE', requestId);
+        applyProductCommand(database, command.data, change.seq, branchId, now());
+        summary.applied += 1;
+        summary.productCommands += 1;
+        continue;
+      }
       if (change.kind !== 'staff.upsert') {
         summary.unknownKind = change.kind;
         return summary;
@@ -167,5 +178,74 @@ export async function pullChanges(database: DatabaseSync, target: SyncTarget, op
       if (!summary.staffIds.includes(staff.data.staffId)) summary.staffIds.push(staff.data.staffId);
     }
     if (!parsed.data.hasMore) return summary;
+  }
+}
+
+const productCommandSchema = z.strictObject({
+  commandId: z.guid(),
+  sku: z.string().min(1).max(100),
+  ownerId: z.guid(),
+  changes: z.strictObject({
+    name: z.string().min(1).max(80).optional(),
+    pricePaise: z.number().int().positive().optional(),
+    gstRateBp: z.number().int().min(0).max(10_000).optional(),
+    hsnCode: z.string().regex(/^\d{4,8}$/).optional(),
+  }),
+});
+const saveCursor = (database: DatabaseSync, seq: number) =>
+  database.prepare("INSERT INTO sync_state (key, value) VALUES ('downlink_cursor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(String(seq));
+
+/**
+ * Applies an owner-app change (D9) as this counter's own product edit, so the counter stays the single writer of its
+ * products and the edit syncs back like any other. Merged onto the product as it is now, keeping its barcodes.
+ * A command the counter cannot apply is reported back (command.rejected) rather than dropped.
+ */
+function applyProductCommand(database: DatabaseSync, command: z.infer<typeof productCommandSchema>, seq: number, branchId: string, now: number): void {
+  // Already applied (e.g. the cursor update was lost after the edit committed): only move the cursor.
+  if (database.prepare('SELECT 1 FROM product_edits WHERE id = ?').get(command.commandId)) {
+    saveCursor(database, seq);
+    return;
+  }
+  const product = database.prepare('SELECT name, price_paise, gst_rate_bp, hsn_code, serial_tracked, imeis_per_unit FROM products WHERE sku = ? AND active = 1').get(command.sku);
+  let reason: string | null = product ? null : `Product ${command.sku} is not active on this counter`;
+  if (product) {
+    const device = database.prepare('SELECT test_mode FROM devices').get();
+    try {
+      editProduct(database, {
+        // The owner, acting through the owner app: recorded as such in this counter's audit and outbox.
+        userId: `owner-app:${command.ownerId}`, grants: [{ branchId, role: 'owner' }], authenticatedAt: now, testMode: Number(device?.test_mode) === 1,
+      }, {
+        requestId: command.commandId, commandId: command.commandId, sku: command.sku,
+        name: command.changes.name ?? String(product.name),
+        pricePaise: command.changes.pricePaise ?? Number(product.price_paise),
+        gstRateBp: command.changes.gstRateBp ?? Number(product.gst_rate_bp),
+        hsnCode: command.changes.hsnCode ?? String(product.hsn_code),
+        serialTracked: Number(product.serial_tracked) === 1,
+        ...(product.imeis_per_unit === null ? {} : { imeisPerUnit: Number(product.imeis_per_unit) as 1 | 2 }),
+        barcodes: database.prepare('SELECT code FROM product_barcodes WHERE sku = ?').all(command.sku).map(row => String(row.code)),
+      }, now);
+      saveCursor(database, seq);
+      return;
+    } catch (error) {
+      reason = error instanceof Error ? error.message.slice(0, 300) : 'Could not apply the change';
+    }
+  }
+  // Report the rejection through the outbox, in the same transaction as the cursor, so it is never lost.
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const device = database.prepare('SELECT id, branch_id, last_sequence FROM devices').get()!;
+    const sequence = Number(device.last_sequence) + 1;
+    const operationId = randomUUID();
+    const createdAt = new Date(now).toISOString();
+    database.prepare("INSERT INTO outbox (id, sequence, type, payload, created_at) VALUES (?, ?, 'command.rejected', ?, ?)").run(operationId, sequence, JSON.stringify({
+      operationId, type: 'command.rejected', schemaVersion: 1, deviceId: String(device.id), branchId: String(device.branch_id), sequence,
+      userId: `owner-app:${command.ownerId}`, createdAt, commandId: command.commandId, reason,
+    }), createdAt);
+    database.prepare('UPDATE devices SET last_sequence = ? WHERE id = ?').run(sequence, String(device.id));
+    saveCursor(database, seq);
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
   }
 }

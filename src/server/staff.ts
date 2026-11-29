@@ -29,6 +29,8 @@ export interface StaffChange {
 // Any constant works: it only serialises feed writers so feed rows commit in sequence order (a counter that has read
 // past row N must never later find a row below N commit).
 const FEED_LOCK = 4_242_001;
+/** Call inside the transaction before inserting into downlink_change. */
+export const lockFeed = (tx: SqlRunner) => tx.query('SELECT pg_advisory_xact_lock($1)', [FEED_LOCK]);
 
 type StaffRow = { id: string; name: string; role: StaffRole; branch_ids: string[]; pin_hash: string; active: boolean; updated_at: Date };
 const view = (row: StaffRow): StaffView => ({ id: row.id, name: row.name, role: row.role, branchIds: row.branch_ids, active: row.active, updatedAt: row.updated_at });
@@ -42,7 +44,7 @@ function check(input: { name?: string; role?: string; branchIds?: string[]; pin?
 
 /** Writes one feed row per branch the change affects. A branch the person no longer works at gets them as inactive. */
 async function publish(tx: SqlRunner, row: StaffRow, branches: Iterable<string>, pinChanged: boolean, now: Date): Promise<void> {
-  await tx.query('SELECT pg_advisory_xact_lock($1)', [FEED_LOCK]);
+  await lockFeed(tx);
   for (const branchId of new Set(branches)) {
     const worksHere = row.branch_ids.includes(branchId);
     const change: StaffChange = {

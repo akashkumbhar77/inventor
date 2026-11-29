@@ -95,9 +95,11 @@ export function createSyncRunner(options: {
       const pulled = await pullChanges(database, target, { fetch: options.fetch, now });
       if (stopped) return;
       if (pulled.applied > 0) {
-        log('info', 'sync.pulled', { requestIds: pulled.requestIds, applied: pulled.applied, staffIds: pulled.staffIds });
-        options.onStaffChanged?.(pulled.staffIds);
+        log('info', 'sync.pulled', { requestIds: pulled.requestIds, applied: pulled.applied, staffIds: pulled.staffIds, productCommands: pulled.productCommands });
+        if (pulled.staffIds.length > 0) options.onStaffChanged?.(pulled.staffIds);
       }
+      // An applied owner-app change is now this counter's own edit in the outbox: send it straight back.
+      if (pulled.productCommands > 0) again = true;
       if (pulled.unknownKind) log('warn', 'sync.pull_stopped', { kind: pulled.unknownKind, reason: 'This app version does not understand this change; update the app' });
       if (summary.paused) {
         requestId = summary.requestIds.at(-1) ?? null;

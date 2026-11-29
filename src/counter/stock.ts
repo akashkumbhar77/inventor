@@ -274,6 +274,8 @@ export interface ProductEdit {
   imeisPerUnit?: 1 | 2;
   /** The complete list of box barcodes this product should have. */
   barcodes: readonly string[];
+  /** Set when this edit applies an owner-app command (D9), so the server can mark the command applied. */
+  commandId?: string;
 }
 
 /** Owner edits a product. Past bills keep their own snapshot; a price or GST change starts a new price version. */
@@ -329,6 +331,6 @@ export function editProduct(database: DatabaseSync, actor: Actor, edit: ProductE
     for (const code of added) link.run(code, edit.sku, createdAt);
     database.prepare('INSERT INTO product_edits (id, request_key, sku, user_id, changes, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(edit.requestId, requestKey, edit.sku, actor.userId, JSON.stringify(changes), createdAt);
-    return { result: { sku: edit.sku, priceVersion }, entityId: edit.sku, payload: { sku: edit.sku, ...after, barcodes, priceVersion, changes } };
+    return { result: { sku: edit.sku, priceVersion }, entityId: edit.sku, payload: { sku: edit.sku, ...after, barcodes, priceVersion, changes, ...(edit.commandId ? { commandId: edit.commandId } : {}) } };
   });
 }

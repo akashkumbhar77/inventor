@@ -12,7 +12,9 @@ import type { LogLevel } from './log.js';
 import { completeSale } from './sale.js';
 import type { SyncTarget } from './sync-client.js';
 import { createEnrolmentCode } from '../server/owner.js';
-import { createStaff, updateStaff } from '../server/staff.js';
+import { createProductCommand } from '../server/products.js';
+import { changesFor, createStaff, updateStaff } from '../server/staff.js';
+import { addProduct, editProduct } from './stock.js';
 import { createCounterSession } from './session.js';
 import { TEST_SHOP } from './test-fixtures.js';
 import { pullChanges } from './sync-client.js';
@@ -319,5 +321,76 @@ describe('downloading staff (slice 5)', () => {
     const result = await pullChanges(counter, target!, { now: () => NOW });
     expect(result).toMatchObject({ applied: 0, unknownKind: 'price.changed' });
     expect(counter.prepare("SELECT COUNT(*) AS n FROM users WHERE name = 'Later'").get()!.n).toBe(0);
+  });
+});
+
+describe('owner-app price changes (D9)', () => {
+  const at = new Date(NOW);
+  const OWNER_ID = '00000000-0000-0000-0000-0000000000aa';
+  const counterOwner: Actor = { userId: 'user-owner-a', grants: [{ branchId: 'branch-a', role: 'owner' }], authenticatedAt: NOW - 60_000 };
+  const local = (sku: string) => counter.prepare('SELECT price_paise, price_version, active FROM products WHERE sku = ?').get(sku);
+  const central = async (sku: string) => (await server.query<{ price: number; version: number }>('SELECT price_paise::int AS price, price_version AS version FROM product WHERE sku = $1', [sku])).rows[0];
+  const command = async (id: string) => (await server.query<{ status: string; reason: string | null }>('SELECT status, reason FROM product_command WHERE id = $1', [id])).rows[0];
+  async function cable(): Promise<string> {
+    const { sku } = addProduct(counter, counterOwner, { requestId: 'p-1', name: 'Demo cable', pricePaise: 29900, gstRateBp: 1800, hsnCode: '8544', barcode: '2000001000021', openingQuantity: 5, costPaise: 12000 }, NOW);
+    await runner().syncNow();
+    return sku;
+  }
+
+  it('applies the owner\'s change as the counter\'s own edit, keeps its barcodes, and syncs it back', async () => {
+    const sku = await cable();
+    const { id } = await createProductCommand(server, { branchId: 'branch-a', sku, changes: { pricePaise: 31900 }, ownerId: OWNER_ID, now: at });
+    expect(await central(sku)).toEqual({ price: 29900, version: 1 }); // nothing central changes until the counter applies it
+
+    const sync = runner();
+    await sync.syncNow();
+    await new Promise(resolve => setTimeout(resolve, 200)); // the follow-up round sends the edit back
+
+    expect(local(sku)).toMatchObject({ price_paise: 31900, price_version: 2 });
+    expect(counter.prepare('SELECT code FROM product_barcodes WHERE sku = ?').all(sku).map(row => row.code)).toEqual(['2000001000021']);
+    expect(counter.prepare("SELECT user_id FROM product_edits WHERE id = ?").get(id)).toEqual({ user_id: `owner-app:${OWNER_ID}` });
+    expect(await central(sku)).toEqual({ price: 31900, version: 2 });
+    expect(await command(id)).toEqual({ status: 'applied', reason: null });
+    expect(sync.status()).toMatchObject({ state: 'synced', pending: 0 });
+    expect((await changesFor(server, 'branch-b', 0, 50)).changes).toEqual([]);
+  });
+
+  it('never applies a command twice, even if the cursor was lost after the edit', async () => {
+    const sku = await cable();
+    await createProductCommand(server, { branchId: 'branch-a', sku, changes: { pricePaise: 31900 }, ownerId: OWNER_ID, now: at });
+    await pullChanges(counter, target!, { now: () => NOW });
+    const outbox = counter.prepare('SELECT COUNT(*) AS n FROM outbox').get()!.n;
+    counter.exec("DELETE FROM sync_state WHERE key = 'downlink_cursor'");
+
+    await pullChanges(counter, target!, { now: () => NOW });
+
+    expect(counter.prepare('SELECT COUNT(*) AS n FROM outbox').get()!.n).toBe(outbox);
+    expect(local(sku)).toMatchObject({ price_version: 2 });
+  });
+
+  it('reports a change the counter cannot apply back to the owner app', async () => {
+    const sku = await cable();
+    counter.prepare('UPDATE products SET active = 0 WHERE sku = ?').run(sku);
+    const { id } = await createProductCommand(server, { branchId: 'branch-a', sku, changes: { pricePaise: 31900 }, ownerId: OWNER_ID, now: at });
+
+    const sync = runner();
+    await sync.syncNow();
+    await sync.syncNow();
+
+    expect(await command(id)).toEqual({ status: 'rejected', reason: `Product ${sku} is not active on this counter` });
+    expect(sync.status()).toMatchObject({ state: 'synced', pending: 0 });
+  });
+
+  it('flags an owner change that overwrote a newer edit made on the counter', async () => {
+    const sku = await cable();
+    await createProductCommand(server, { branchId: 'branch-a', sku, changes: { pricePaise: 31900 }, ownerId: OWNER_ID, now: at });
+    editProduct(counter, counterOwner, { requestId: 'local-edit', sku, name: 'Demo cable', pricePaise: 30900, gstRateBp: 1800, hsnCode: '8544', serialTracked: false, barcodes: ['2000001000021'] }, NOW);
+
+    const sync = runner();
+    await sync.syncNow();
+    await sync.syncNow();
+
+    expect(await central(sku)).toEqual({ price: 31900, version: 3 });
+    expect((await server.query<{ cause: string }>("SELECT cause FROM sync_issue WHERE kind = 'anomaly'")).rows.map(row => row.cause)).toEqual(['price_edit_overrode_local_change']);
   });
 });

@@ -53,7 +53,11 @@ export const schemas = {
   }),
   'product.updated': z.looseObject({
     ...common, ...productFields, barcodes: z.array(z.string().min(1).max(64)).max(10), priceVersion: z.number().int().positive(), changes: z.record(z.string(), z.unknown()),
+    /** Present when the edit applied an owner-app command (D9). */
+    commandId: z.guid().optional(),
   }),
+  /** The counter could not apply an owner-app command (unknown or inactive product, failed validation). */
+  'command.rejected': z.looseObject({ ...common, commandId: z.guid(), reason: z.string().min(1).max(300) }),
 };
 export type OperationType = keyof typeof schemas;
 export const isSupportedType = (type: string): type is OperationType => Object.hasOwn(schemas, type);
@@ -186,7 +190,22 @@ export const appliers: { [T in OperationType]: (context: ApplyContext, operation
     if (adjustment.restoreImeis) await setPhones(context, adjustment.restoreImeis, 'removed', 'in_stock', adjustment.createdAt);
   },
 
+  async 'command.rejected'(context, rejected) {
+    const updated = await context.tx.query(`UPDATE product_command SET status = 'rejected', reason = $2, operation_id = $3, resolved_at = $4
+      WHERE id = $1 AND branch_id = $5 AND status = 'pending' RETURNING id`, [rejected.commandId, rejected.reason, context.operationId, rejected.createdAt, context.branchId]);
+    if (updated.rows.length === 0) context.anomalies.push({ cause: 'unknown_command', detail: `Command ${rejected.commandId} was not pending for ${context.branchId}` });
+  },
+
   async 'product.updated'(context, product) {
+    if (product.commandId) {
+      const [command] = (await context.tx.query<{ base_version: number }>(`UPDATE product_command SET status = 'applied', operation_id = $2, resolved_at = $3
+        WHERE id = $1 AND branch_id = $4 AND status = 'pending' RETURNING base_version`, [product.commandId, context.operationId, product.createdAt, context.branchId])).rows;
+      const [before] = (await context.tx.query<{ price_version: number }>('SELECT price_version FROM product WHERE branch_id = $1 AND sku = $2', [context.branchId, product.sku])).rows;
+      // Proposed default (owner to confirm): the owner's change wins, but a counter edit made after the owner looked is flagged.
+      if (command && before && before.price_version !== command.base_version) {
+        context.anomalies.push({ cause: 'price_edit_overrode_local_change', detail: `${product.sku} was at version ${before.price_version} on the counter, not ${command.base_version} as the owner saw; the owner's change was applied over it` });
+      }
+    }
     const updated = await context.tx.query(`UPDATE product SET name = $3, price_paise = $4, gst_rate_bp = $5, hsn_code = $6, price_version = $7, serial_tracked = $8, imeis_per_unit = $9, updated_at = $10
       WHERE branch_id = $1 AND sku = $2 RETURNING sku`,
     [context.branchId, product.sku, product.name, product.pricePaise, product.gstRateBp, product.hsnCode, product.priceVersion, product.serialTracked, product.imeisPerUnit, product.createdAt]);

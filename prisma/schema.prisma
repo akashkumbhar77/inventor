@@ -343,3 +343,25 @@ model DownlinkChange {
   @@index([branchId, seq])
   @@map("downlink_change")
 }
+
+/// A price or detail change the owner made centrally (D9). The counter applies it as its own product edit; the
+/// central product changes only when that edit syncs back (the counter stays the single writer of its products).
+model ProductCommand {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId      String    @map("branch_id")
+  sku           String
+  /// Only name, pricePaise, gstRateBp, hsnCode.
+  changes       Json
+  /// The product version the owner saw; a counter that had moved on is flagged when it applies the change.
+  baseVersion   Int       @map("base_version")
+  createdBy     String    @map("created_by") @db.Uuid
+  createdAt     DateTime  @map("created_at") @db.Timestamptz(3)
+  /// pending | applied | rejected
+  status        String    @default("pending")
+  reason        String?
+  operationId   String?   @map("operation_id")
+  resolvedAt    DateTime? @map("resolved_at") @db.Timestamptz(3)
+
+  @@index([branchId, sku, createdAt])
+  @@map("product_command")
+}

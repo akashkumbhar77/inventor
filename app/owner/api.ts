@@ -37,6 +37,24 @@ export interface StaffMember {
   updatedAt: string;
 }
 
+export interface ProductChanges {
+  name?: string;
+  pricePaise?: number;
+  gstRateBp?: number;
+  hsnCode?: string;
+}
+export interface Product {
+  sku: string;
+  name: string;
+  pricePaise: number;
+  gstRateBp: number;
+  hsnCode: string;
+  priceVersion: number;
+  serialTracked: boolean;
+  stock: number;
+  command: { id: string; status: 'pending' | 'applied' | 'rejected'; changes: ProductChanges; reason: string | null; createdAt: string } | null;
+}
+
 export class SignedOut extends Error {}
 
 async function call<T>(method: string, path: string, body?: unknown, background = false): Promise<T> {
@@ -74,6 +92,8 @@ export const ownerApi = {
   staff: () => call<StaffMember[]>('GET', 'staff'),
   addStaff: (input: { name: string; role: StaffRole; branchIds: string[]; pin: string }) => call<StaffMember>('POST', 'staff', input),
   updateStaff: (id: string, input: { name?: string; role?: StaffRole; branchIds?: string[]; active?: boolean; pin?: string }) => call<StaffMember>('POST', `staff/${id}`, input),
+  products: (branchId: string, background = false) => call<Product[]>('GET', `products?branchId=${branchId}`, undefined, background),
+  editProduct: (branchId: string, sku: string, changes: ProductChanges) => call<{ id: string }>('POST', 'products/edit', { branchId, sku, changes }),
   issues: (background = false) => call<Issue[]>('GET', 'issues', undefined, background),
   resolve: (issueId: string, reason: string) => call<{ deviceId: string; resumed: boolean }>('POST', `issues/${issueId}/resolve`, { reason }),
 };

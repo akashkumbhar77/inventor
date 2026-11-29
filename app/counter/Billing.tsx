@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { findByCode, isBoxBarcode, looksLikeImei, normalizeCode, validateBarcode } from '../../src/domain/barcode.js';
 import { gstLine } from '../../src/domain/gst.js';
 import { formatPaise, parseRupeesToPaise } from '../../src/domain/money.js';
@@ -52,10 +52,9 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
   }, (e: Error) => setError(e.message));
 
   const loadCatalog = () => counterApi.catalog().then(setCatalog, (e: Error) => setError(e.message));
-  // Reload when the screen comes back from Stock, so new products, prices and stock levels show,
-  // and refresh any bill in progress so it is completed at the price the screen shows.
-  useEffect(() => {
-    if (!active) return;
+  // Reload when the screen comes back from Stock (or a sale was refused for a changed price), so new products, prices
+  // and stock levels show, and refresh any bill in progress so it is completed at the price the screen shows.
+  const refreshBill = useCallback(() => {
     counterApi.catalog().then(fresh => {
       setCatalog(fresh);
       setCart(current => {
@@ -70,7 +69,10 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
         return next;
       });
     }, (e: Error) => setError(e.message));
-  }, [active]);
+  }, []);
+  useEffect(() => {
+    if (active) refreshBill();
+  }, [active, refreshBill]);
 
   const results = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -198,7 +200,11 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
       const message = (e as Error).message;
       // A conflict means this bill was already saved (e.g. the screen missed the confirmation) and the cart changed since.
       if (message.includes('Conflicting checkout ID')) setAlreadySaved(true);
-      else setError(`${message}. If you are not sure whether the bill was saved, check Recent bills before trying again.`);
+      // A price changed (for example from the owner app) since the item was added: show the new price and let them complete again.
+      else if (message.includes('has changed; check the bill')) {
+        refreshBill();
+        setError(`${message}. The bill now shows the new price; check it and complete the sale again.`);
+      } else setError(`${message}. If you are not sure whether the bill was saved, check Recent bills before trying again.`);
     } finally {
       setBusy(false);
     }

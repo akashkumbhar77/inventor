@@ -308,7 +308,16 @@ Built, on branch `feature/sync-slice-5`. Server migration `20261130090000_staff_
   - the whole day runs as before, including the pause and its resolution
   - the owner deactivates the signed-in cashier, who is signed out at the next sync
 
-Next in this step: central price edits (D9), merge proposals (D7) and restore as a new device (D3).
+**Central price changes (D9)**, built on the same branch. Server migration `20261130120000_product_commands` adds `product_command`.
+- **Owner app Products page:** each branch's products with price, GST, HSN and stock. **Change…** sends a new name, price, GST or HSN to that branch's counters as a command. The central product does not change until the counter applies it, so the counter stays the single writer of its products.
+- **On the counter:** the command is applied as the counter's own product edit, merged onto the product as it is now, so barcodes and IMEI tracking stay as they are. The edit is recorded as `owner-app:<owner id>` in the audit and outbox. It carries `commandId`, so when it syncs back the server marks the command applied. A command already applied is recognised by its ID and never applied twice.
+- **A command the counter can't apply is never dropped.** It goes back as a new `command.rejected` operation, and the Products page shows the reason.
+- **Mid-bill:** an open bill is never changed. Completing it at the old price is refused once, the bill reloads at the new price, and the next attempt goes through.
+- **Conflicts (proposed default):** the owner's change wins. If the counter had edited that product after the owner looked, the change is flagged as `price_edit_overrode_local_change`.
+- **Rehearsal:** the owner changes a price while the cashier has the item in a bill. After Sync now the sale is refused once, then completes at the new price, and the owner app shows the change applied.
+- **New kinds of change need the app updated first.** A counter stops downloading at any kind it doesn't understand, including the staff changes queued behind it. Before the server publishes a new kind, every counter must be running an app version that understands it.
+
+Next in this step: merge proposals (D7) and restore as a new device (D3).
 
 ## 6. Guardrails and Blockers That Still Apply
 
