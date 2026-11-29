@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { createEmailAlerts, msUntilNextSummary, type Alerts } from './alerts.js';
 import { createPostgresDatabase } from './postgres.js';
+import { parseTotpKey } from './totp.js';
 import { createJsonLogger, createSyncServer } from './server.js';
 
 const logger = createJsonLogger();
@@ -21,7 +22,7 @@ const pool = new pg.Pool({ connectionString: databaseUrl, max: 10, connectionTim
 
 try {
   // shortcut: checks one table from the first and the newest migration; add the newest table here with each migration.
-  const { rows } = await pool.query<{ first: string | null; newest: string | null }>("SELECT to_regclass('sync_operation') AS first, to_regclass('inventory_movement') AS newest");
+  const { rows } = await pool.query<{ first: string | null; newest: string | null }>("SELECT to_regclass('sync_operation') AS first, to_regclass('owner_session') AS newest");
   if (rows[0]?.first === null || rows[0]?.newest === null) {
     logger.fatal?.('startup.schema_missing', { hint: 'Apply the reviewed migration: npx prisma migrate deploy' });
     process.exit(1);
@@ -44,7 +45,7 @@ if (missingAlertSettings.length > 0) {
 } else {
   alerts = createEmailAlerts({
     email: { apiKey: alertSettings.BREVOAPIKEY!, senderEmail: alertSettings.BREVO_SENDER_EMAIL!, senderName: 'Stockroom sync' },
-    ownerEmail: alertSettings.OWNER_ALERT_EMAIL!, db, logger,
+    ownerEmail: alertSettings.OWNER_ALERT_EMAIL!, db, logger, ownerAppUrl: `http://127.0.0.1:${port}/owner/`,
   });
   // shortcut: the 09:00 India-time summary is skipped if the server is down at 09:00; a missed day is caught by the next one.
   const scheduleSummary = () => {
@@ -55,7 +56,17 @@ if (missingAlertSettings.length > 0) {
   scheduleSummary();
   logger.log('alerts.enabled', { channel: 'email', dailySummaryAt: '09:00 IST' });
 }
-const application = await createSyncServer({ db, logger, alerts });
+// Owner sign-in (D8): the authenticator secrets are encrypted with this key, so an owner account without it is unusable.
+const ownerKey = parseTotpKey(process.env.OWNER_TOTP_KEY);
+if (!ownerKey) {
+  const { rows } = await pool.query<{ n: number }>('SELECT COUNT(*)::int AS n FROM owner_account');
+  if (rows[0]!.n > 0) {
+    logger.fatal?.('startup.owner_key_missing', { hint: 'Set OWNER_TOTP_KEY to the key used when the owner account was set up' });
+    process.exit(1);
+  }
+  logger.warn('owner.disabled', { missing: ['OWNER_TOTP_KEY'], hint: 'Generate one with: openssl rand -base64 32' });
+}
+const application = await createSyncServer({ db, logger, alerts, ownerKey });
 await application.listen(port, host);
 logger.log('startup.listening', { url: await application.getUrl() });
 

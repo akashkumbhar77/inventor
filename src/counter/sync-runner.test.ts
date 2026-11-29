@@ -11,7 +11,8 @@ import { openCounterDatabase } from './database.js';
 import type { LogLevel } from './log.js';
 import { completeSale } from './sale.js';
 import type { SyncTarget } from './sync-client.js';
-import { checkConnection, parseConnectionCode } from './sync-connect.js';
+import { createEnrolmentCode } from '../server/owner.js';
+import { checkConnection, enrolCounter, parseServerAddress } from './sync-connect.js';
 import { createSyncRunner, SLOW_RETRY_MS, SYNC_INTERVAL_MS } from './sync-runner.js';
 
 const NOW = Date.parse('2026-11-28T10:00:00Z');
@@ -215,18 +216,15 @@ describe('background sync runner', () => {
 });
 
 describe('connecting a counter', () => {
-  const secret = 'a'.repeat(43);
-
   it('accepts https anywhere, and http only to a local or shop-network address in test mode', () => {
-    expect(parseConnectionCode(` https://sync.example.com/ignored#${secret} `, false)).toEqual({ url: 'https://sync.example.com', secret });
+    expect(parseServerAddress(' https://sync.example.com/ignored ', false)).toBe('https://sync.example.com');
     for (const host of ['127.0.0.1:3100', 'localhost:3100', '192.168.1.10:3100', '10.0.0.5', '172.20.1.1']) {
-      expect(parseConnectionCode(`http://${host}#${secret}`, true).secret).toBe(secret);
+      expect(parseServerAddress(`http://${host}`, true)).toBe(`http://${host}`);
     }
-    expect(() => parseConnectionCode(`http://192.168.1.10:3100#${secret}`, false)).toThrow('https://');
-    expect(() => parseConnectionCode(`http://sync.example.com#${secret}`, true)).toThrow('shop network');
-    expect(() => parseConnectionCode(`http://172.32.0.1#${secret}`, true)).toThrow('shop network');
-    expect(() => parseConnectionCode('https://sync.example.com#short', true)).toThrow('incomplete');
-    expect(() => parseConnectionCode('not a code', true)).toThrow('not a connection code');
+    expect(() => parseServerAddress('http://192.168.1.10:3100', false)).toThrow('https://');
+    expect(() => parseServerAddress('http://sync.example.com', true)).toThrow('shop network');
+    expect(() => parseServerAddress('http://172.32.0.1', true)).toThrow('shop network');
+    expect(() => parseServerAddress('192.168.1.10', true)).toThrow('Enter the server address');
   });
 
   it('checks the code with the server before it is saved', async () => {
@@ -234,5 +232,15 @@ describe('connecting a counter', () => {
     await expect(checkConnection({ ...target!, secret: 'wrong' }, 'branch-a')).rejects.toThrow('did not accept this code for device device-a');
     await expect(checkConnection(target!, 'branch-b')).rejects.toThrow('This code is for branch-a, but this counter is branch-b');
     await expect(checkConnection({ ...target!, url: 'http://127.0.0.1:9' }, 'branch-a')).rejects.toThrow('Could not reach the server');
+  });
+
+  it('enrols with a one-time code from the owner app and gets a working secret', async () => {
+    const { code } = await createEnrolmentCode(server, { branchId: 'branch-b', ownerId: '00000000-0000-0000-0000-000000000001', now: new Date() });
+    const enrol = (deviceId: string, branchId: string) => enrolCounter({ url: target!.url, deviceId, branchId, code, appVersion: '0.1.0' });
+
+    await expect(enrol('device-new', 'branch-a')).rejects.toThrow(/for branch-b, but this counter is branch-a/);
+    const secret = await enrol('device-new', 'branch-b');
+    expect(await checkConnection({ url: target!.url, deviceId: 'device-new', secret }, 'branch-b')).toEqual({ lastSequence: 0, paused: false });
+    await expect(enrol('device-other', 'branch-b')).rejects.toThrow(/wrong, expired or already used/);
   });
 });

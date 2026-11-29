@@ -21,13 +21,12 @@ export interface Alerts {
   settled(): Promise<void>;
 }
 
-const resolveHint = (issueId: string) => `npm run sync:resolve -- ${issueId} --by "<your name>" --reason "<what was wrong and what you did>"`;
 
 /**
  * Owner alerts by email (D2: the owner is alerted and may resolve every sync issue): one email when a counter pauses,
  * and a daily summary while any issue is open. The owner's address comes from server settings and is never logged.
  */
-export function createEmailAlerts(options: { email: EmailConfig; ownerEmail: string; db: SqlRunner; logger: LoggerService; fetch?: typeof fetch }): Alerts {
+export function createEmailAlerts(options: { email: EmailConfig; ownerEmail: string; db: SqlRunner; logger: LoggerService; fetch?: typeof fetch; ownerAppUrl: string }): Alerts {
   const { logger } = options;
   const inFlight = new Set<Promise<void>>();
   const send = (kind: string, subject: string, text: string, fields: Record<string, unknown>): Promise<void> => {
@@ -49,9 +48,9 @@ export function createEmailAlerts(options: { email: EmailConfig; ownerEmail: str
         `Issue: ${alert.issueId}`,
         `Server log reference: ${alert.requestId}`,
         '',
-        'When the cause is fixed, resume the counter on the server with:',
-        `  ${resolveHint(alert.issueId)}`,
-        'then press Sync now on the counter.',
+        'When the cause is fixed, open the owner app on the server computer, go to Sync issues and resolve it:',
+        `  ${options.ownerAppUrl}`,
+        'The counter then sends its held changes on its next sync (or press Sync now on the counter).',
       ].join('\n'), { issueId: alert.issueId, deviceId: alert.deviceId, requestId: alert.requestId });
     },
 
@@ -69,8 +68,7 @@ export function createEmailAlerts(options: { email: EmailConfig; ownerEmail: str
         '',
         ...lines,
         '',
-        'List them on the server with: npm run sync:issues',
-        `Resolve one with: ${resolveHint('<issue>')}`,
+        `Review and resolve them in the owner app on the server computer, under Sync issues: ${options.ownerAppUrl}`,
       ].join('\n'), { open: issues.length, paused: paused.length });
     },
 

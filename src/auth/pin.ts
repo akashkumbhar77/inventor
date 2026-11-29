@@ -34,3 +34,25 @@ export async function verifyPin(pin: string, stored: string): Promise<boolean> {
   const actual = await derive(pin, Buffer.from(parts[4]!, 'base64'));
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
+
+const PASSWORD_FORMAT = 'password-scrypt-v1';
+/** Owner web passwords (D8): same scrypt parameters as PINs, separate format tag. Proposed minimum length 12. */
+export const MIN_PASSWORD_LENGTH = 12;
+
+export async function hashPassword(password: string): Promise<string> {
+  if (password.length < MIN_PASSWORD_LENGTH || password.length > 200) throw new Error(`Password must be ${MIN_PASSWORD_LENGTH} to 200 characters`);
+  const salt = randomBytes(16);
+  const key = await derive(password, salt);
+  return [PASSWORD_FORMAT, N, R, P, salt.toString('base64'), key.toString('base64')].join('$');
+}
+
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split('$');
+  if (parts.length !== 6 || parts[0] !== PASSWORD_FORMAT || parts[1] !== String(N) || parts[2] !== String(R) || parts[3] !== String(P)) {
+    throw new Error('Unsupported password hash format');
+  }
+  if (password.length > 200) return false;
+  const expected = Buffer.from(parts[5]!, 'base64');
+  const actual = await derive(password, Buffer.from(parts[4]!, 'base64'));
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}

@@ -16,13 +16,13 @@
 | --- | --- | --- | --- |
 | D1 | When the server cannot accept an operation, does that counter's queue stop, or is the operation recorded as rejected and the queue moves on? | **Decided 2026-11-29:** split by cause (see §4.3). Integrity failures **pause** the queue. Business anomalies are **accepted and flagged** for reconciliation. | Slice 1 |
 | D2 | Who is alerted about, and resolves, sync problems? | **Decided 2026-11-29: the owner is alerted by email and may resolve every sync issue.** Built: an email when a counter pauses, and a 09:00 (India time) summary while any issue is open. Interim (slice 3): server commands `sync:issues` and `sync:resolve`. | Done (slice 3) |
-| D3 | After a counter is restored from backup, does it re-enrol as a new device or resume its old identity? | Re-enrol as a **new device** (§4.5). The counter bills only after it has checked in online. | Slice 4 |
+| D3 | After a counter is restored from backup, does it re-enrol as a new device or resume its old identity? | **Decided 2026-11-29:** re-enrol as a **new device** (§4.5). The counter bills only after it has checked in online. | Slice 4 |
 | D4 | Test-mode bills already on the branch laptops: sync them, sync them flagged, or discard them at go-live? | **Decided 2026-11-29:** sync them, **marked as test** (`test_bill`, not a reconciliation flag), and exclude them from reports. Wipe the counters before go-live. | Slice 1 |
 | D5 | Hosting provider and region. AWS Mumbai is a candidate only ([tech stack](TECH_STACK.md) §1). | An India-region managed PostgreSQL with point-in-time recovery. Choose after cost, security and legal review. | Slice 7, and before any real data |
 | D6 | May consented customer mobiles in `sale.completed` leave the counter? | Yes, only after DPDP review and D5. Until then, sync only fictional or test data. | Before real customers |
-| D7 | Merging the same product added at both branches (`A-000001` and `B-000004` with the same box barcode). | The server **proposes** merges by barcode; the owner confirms each one. Nothing merges automatically. | Slice 4 |
-| D8 | Owner sign-in to the web app. | Email + password with a second factor (authenticator app). PINs stay counter-only. | Slice 5 |
-| D9 | When a new price version on the central catalog takes effect on counters. | At the next sync, and never in the middle of a cart. A sale on an older version is already refused locally. | Slice 4 |
+| D7 | Merging the same product added at both branches (`A-000001` and `B-000004` with the same box barcode). | **Decided 2026-11-29:** the server **proposes** merges by barcode; the owner confirms each one. Nothing merges automatically. | Slice 4 |
+| D8 | Owner sign-in to the web app. | **Decided 2026-11-29:** email + password with an authenticator-app code (TOTP). PINs stay counter-only. | Slice 5 |
+| D9 | When a new price version on the central catalog takes effect on counters. | **Decided 2026-11-29:** at the next sync, never in the middle of a bill. A sale on an older version is already refused locally. | Slice 4 |
 
 ## 1. Starting Point
 
@@ -137,8 +137,9 @@ Each slice ends with the listed existing scenarios ([delivery plan](DELIVERY_PLA
 | **1. Push one type** | NestJS sync module, Prisma schema for identity and sync tables plus sale tables, enrolment, `POST /sync/v1/operations` for `sale.completed`, and a Node test client replaying a real counter database. Local PostgreSQL only. | Scenario A. T-14 (duplicate replay and lost acknowledgement), T-15 (gap, wrong branch, conflicting payload). |
 | **2. Counter sync client** | Background push in Electron main, backoff, `acknowledged_at`, a status strip (last sync, pending, paused), and device secret in `safeStorage`. | T-12 (offline sales and restart keep the queue), FR-15 sync status visible. |
 | **3. All current types + reconciliation** | Apply for `product.created`, `barcode.linked`, `stock.received`, `stock.adjusted`, `product.updated`. Balance projection and rebuild. The owner's reconciliation list (D1, D2). | Scenario D. T-03 (ledger rebuild), T-15, FR-20. |
-| **4. Pull + provisioning** | Change feed for staff, revocation, catalog, prices and merge approvals. Enrolment replaces first-run setup. Adopt the existing test counters (D4). The restore procedure (D3). | T-18 (session expiry and revocation after reconnect), T-01, scenario E for identity. |
-| **5. Owner web on real data** | Point Insights, the heatmap, the assistant and voice at central data with freshness labels. Owner sign-in (D8). Brevo email moves to the server. | T-08, T-20, T-21, T-24. |
+| **4. Owner web app foundations** (moved ahead of the download slice, decided 2026-11-29) | Owner sign-in (D8). A Counters page (list, last sync, paused, revoke, create enrolment codes) and a Sync issues page (list, resolve with the signed-in owner recorded). Enrolment codes replace `sync:register-device` for connecting a counter. | Owner can connect a counter and resolve a pause without server commands. T-09 for sync health. |
+| **5. Pull + provisioning** | Staff management in the owner app and its download, with revocation (T-18). Central price edits (D9). Merge proposals by barcode (D7). Restore as a new device (D3). Adopt the existing test counters (D4). | T-18, T-01, scenario E for identity. |
+| **5b. Owner reports on real data** | Point Insights, the heatmap, the assistant and voice at central data with freshness labels. | T-08, T-20, T-21, T-24. |
 | **6. Transfers** | Counter dispatch and receive operations. Server in-transit state. Downlink of the dispatch to the destination. | Scenario C. T-07, T-16. |
 | **7. Hosting and recovery** | Hosting (D5), TLS, managed backups with point-in-time recovery, monitoring (sync age, queue depth, issues, disk, backups), and a restore drill. | Scenario E. T-17, T-19. Then the pilot exit checklist. |
 
@@ -181,7 +182,7 @@ Logging (`src/server/server.ts`, `sync.ts`, `start.ts`): one JSON object per lin
 Built, on branch `feature/sync-slice-2`:
 - **Background sync** in the Electron main process (`src/counter/sync-runner.ts`). It pushes straight after each sale, then every 30 seconds. After network or server errors it retries with growing delays (5 s up to 5 min). A paused or refused counter checks back every 5 minutes. Only one round runs at a time, and billing never waits for it. Quitting mid-push is safe because the resend deduplicates.
 - **A status strip** in the counter header (FR-15). It shows Not connected, Syncing, Synced at a time, Offline with the number waiting, Sync paused (contact the owner), Server refused this counter, or Sync problem. Paused and refused states show a short reference from the request ID. Signed-in staff get a Sync now button.
-- **Connecting**, owner only (`users.manage`). The owner opens Connect to server in the header, which shows this counter's device ID, and enters a code from `npm run sync:register-device -- <deviceId> <branch> <serverUrl>`. The code is checked with `GET /sync/v1/device` before it is saved, and the secret is encrypted with `safeStorage`. See [business decisions](BUSINESS_DECISIONS.md) §7 for this stand-in and the test-mode HTTP rule.
+- **Connecting**, owner only (`users.manage`). The owner opens Connect to server in the header and enters a code. Superseded in slice 4: the code now comes from the owner app (see §5.4); `sync:register-device` was removed. The code is checked with `GET /sync/v1/device` before it is saved, and the secret is encrypted with `safeStorage`. See [business decisions](BUSINESS_DECISIONS.md) §7 for this stand-in and the test-mode HTTP rule.
 - **Customer details are now left out by the counter itself.** `pushOutbox` removes `customer` before sending, which completes the D4/D6 follow-up.
 - **The counter's own log**: `<profile>/logs/counter.log`, JSON lines, one previous file kept after 5 MB.
   - Startup and shutdown, with the number of changes waiting.
@@ -257,6 +258,35 @@ Known limits:
   Their earlier test bills will sync as test bills (D4).
 
   The laptops have no test build installed yet (confirmed 2026-11-29), so they will get a fresh build from the current code and their queues will match what the server expects.
+
+### 5.4 Slice 4 progress: owner web app foundations (2026-11-29)
+
+Built, on branch `feature/sync-slice-4`. Migration `20261129180000_owner_app` adds 4 tables and 4 columns. **It has not been applied to `stockroom_dev`; it needs review first.** Everything here is security-sensitive and needs human review (AGENTS.md).
+
+- **Owner web app** (`app/owner/`): built with `npm run owner:build` into `owner-dist/`, which is never part of the counter installer. The sync server serves it at `/owner`. It has three pages:
+  - **Sign-in.**
+  - **Counters:** status (syncing, paused or revoked), last contact, changes received, open issues and app version; Revoke; and **Make a connection code** for a branch, which also shows the server addresses to type on the counter.
+  - **Sync issues:** paused and flagged issues; Resolve, with a required reason. The resolver is recorded from the session, and resolving a pause resumes that counter.
+- **Owner sign-in (D8):**
+  - email + password (scrypt) + authenticator code (TOTP, RFC 6238, `node:crypto` only)
+  - the authenticator secret is encrypted with AES-256-GCM under `OWNER_TOTP_KEY`
+  - setup and recovery use a one-time link from `npm run owner:setup-link -- --email <email> --name <name>`; the token sits in the URL fragment and only its hash is stored
+  - a used authenticator code cannot be reused
+  - one message for every sign-in failure
+  - sessions use an `HttpOnly`, `SameSite=Strict` cookie, with only the token's hash stored
+- **Route protection:** every `/api/owner` route needs a session unless it is sign-in or setup (default-deny, tested against the real route list). Changes must come from the same origin. Device secrets don't open owner routes, and owner sessions don't open sync routes.
+- **This computer only:** the owner app answers only on this computer, or over HTTPS, until hosting adds TLS (slice 7). Counters on the shop network still sync.
+- **Connecting a counter:** enrolment codes replace `sync:register-device`, which was removed. A code works for 15 minutes, works once (claimed atomically), and is tied to a branch. It also reconnects an existing counter on the same branch: a new key, but the same identity and sequence. A revoked counter can't reconnect yet (D3). After 10 wrong codes from one address, that address waits 15 minutes. The counter's Connect to server form now asks for the server address and the code.
+- **Logging:** sign-in (with the failure reason), sign-out, setup, setup links, code creation, enrolment (with the failure reason), revocations and resolutions are all logged with IDs. Passwords, codes, keys, links, session tokens and the owner's email are never logged, and the logger masks those field names too.
+- **Rehearsal** (`npm run rehearse:sync`) now runs in a throwaway schema with every migration, dropped afterwards. In a real browser the owner sets up sign-in, signs in and makes a connection code. The counter connects with that code in its own screen (a wrong code and a down server are both refused), and the owner later resolves the pause on Sync issues. It passed on 2026-11-29.
+
+Known limits:
+- No QR code on the setup page; the key is typed into the authenticator app. A QR code needs a new package.
+- If `OWNER_TOTP_KEY` is lost, existing sign-ins stop working; recovery is a new setup link under the new key. The key must be backed up apart from the database.
+- The enrolment rate limit is held in memory and resets when the server restarts.
+- Owner alert emails now link to the owner app's Sync issues page instead of the server command.
+- Parallel sign-in attempts can get past the 5-attempt lockout, because each attempt is checked before the count goes up. That's low risk while the app opens only on the server computer.
+- Staff management, central prices (D9), merge proposals (D7), restore as a new device (D3) and reports are in the next slices.
 
 ## 6. Guardrails and Blockers That Still Apply
 

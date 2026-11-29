@@ -1,0 +1,264 @@
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { TLSSocket } from 'node:tls';
+import { extname, join, relative, resolve, sep } from 'node:path';
+import {
+  BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, HttpException, Param, Post, Req, Res, ServiceUnavailableException,
+  UnauthorizedException, type LoggerService,
+} from '@nestjs/common';
+import { z } from 'zod';
+import {
+  authenticateOwner, BRANCHES, completeSetup, createEnrolmentCode, enrolDevice, EnrolmentError, listCounters, OWNER_LIMITS, OwnerAuthError, OwnerInputError,
+  revokeCounter, signIn, signOut, startSetup, type OwnerView,
+} from './owner.js';
+import { listOpenIssues, resolveIssue, type SyncDatabase } from './sync.js';
+
+export type OwnerRequest = IncomingMessage & { requestId: string; owner?: OwnerView };
+const COOKIE = 'stockroom_owner';
+const PUBLIC_OWNER_ROUTES = new Set(['POST /api/owner/session', 'POST /api/owner/setup/start', 'POST /api/owner/setup/complete']);
+
+/** This computer, or HTTPS. Owner passwords and session cookies must not cross the shop network in plain HTTP. */
+const isLocalOrHttps = (request: IncomingMessage) =>
+  (request.socket as TLSSocket).encrypted === true || ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '');
+const readCookie = (request: IncomingMessage) => /(?:^|;\s*)stockroom_owner=([\w-]+)/.exec(request.headers.cookie ?? '')?.[1];
+
+function sendJson(response: ServerResponse, status: number, body: object): void {
+  response.statusCode = status;
+  response.setHeader('content-type', 'application/json');
+  response.end(JSON.stringify(body));
+}
+
+const CONTENT_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.svg': 'image/svg+xml' };
+
+/**
+ * Express-level guards for everything under /api/owner and /owner, run before any route:
+ * local-or-HTTPS only, same-origin for changes, and a valid owner session for every route not listed as public.
+ * Default-deny: a new owner route is protected without anyone remembering to add a check.
+ */
+export function ownerMiddleware(options: { db: SyncDatabase; logger: LoggerService; now: () => Date; staticDir: string }) {
+  const { db, logger } = options;
+  const staticRoot = existsSync(options.staticDir) ? realpathSync(options.staticDir) : null;
+  return (request: OwnerRequest, response: ServerResponse, next: () => void) => {
+    const path = (request.url ?? '').split('?')[0]!;
+    const isApi = path.startsWith('/api/owner/') || path === '/api/owner';
+    const isPage = path === '/owner' || path.startsWith('/owner/');
+    if (!isApi && !isPage) return next();
+    if (!isLocalOrHttps(request)) {
+      logger.warn('owner.refused_remote', { requestId: request.requestId, path, remoteAddress: request.socket.remoteAddress });
+      return sendJson(response, 403, { code: 'OWNER_LOCAL_ONLY', message: 'The owner app opens only on the server computer until HTTPS is set up.', requestId: request.requestId });
+    }
+    if (isPage) return servePage(staticRoot, path, response);
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      const proto = (request.socket as TLSSocket).encrypted ? 'https' : 'http';
+      if (request.headers.origin !== `${proto}://${request.headers.host}`) {
+        logger.warn('owner.refused_origin', { requestId: request.requestId, path, origin: request.headers.origin });
+        return sendJson(response, 403, { code: 'OWNER_BAD_ORIGIN', requestId: request.requestId });
+      }
+    }
+    if (PUBLIC_OWNER_ROUTES.has(`${request.method} ${path}`)) return next();
+    const sessionToken = readCookie(request);
+    if (!sessionToken) return sendJson(response, 401, { code: 'OWNER_UNAUTHENTICATED', requestId: request.requestId });
+    authenticateOwner(db, sessionToken, options.now(), { background: request.headers['x-owner-background'] === '1' }).then(owner => {
+      if (!owner) return sendJson(response, 401, { code: 'OWNER_UNAUTHENTICATED', requestId: request.requestId });
+      request.owner = owner;
+      next();
+    }, error => {
+      logger.error('owner.session_check_failed', error, { requestId: request.requestId });
+      sendJson(response, 500, { code: 'OWNER_FAILED', requestId: request.requestId });
+    });
+  };
+}
+
+function servePage(root: string | null, path: string, response: ServerResponse): void {
+  if (!root) return sendJson(response, 503, { code: 'OWNER_APP_NOT_BUILT', message: 'Build the owner app first: npm run owner:build' });
+  const wanted = decodeURIComponent(path.replace(/^\/owner\/?/, '')) || 'index.html';
+  let target = resolve(root, wanted);
+  const inside = (file: string) => {
+    const rel = relative(root, file);
+    return rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith(sep);
+  };
+  // Client-side routes (and anything unknown) get the app shell.
+  if (!inside(target) || !existsSync(target) || !statSync(target).isFile()) target = join(root, 'index.html');
+  response.statusCode = 200;
+  response.setHeader('content-type', CONTENT_TYPES[extname(target)] ?? 'application/octet-stream');
+  response.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  response.setHeader('x-content-type-options', 'nosniff');
+  response.setHeader('referrer-policy', 'no-referrer');
+  response.setHeader('cache-control', target.endsWith('index.html') ? 'no-store' : 'public, max-age=3600');
+  response.end(readFileSync(target));
+}
+
+const signInSchema = z.strictObject({ email: z.string().max(254), password: z.string().max(200), totpCode: z.string().max(10) });
+const setupStartSchema = z.strictObject({ setupToken: z.string().min(20).max(100) });
+const setupCompleteSchema = z.strictObject({ setupToken: z.string().min(20).max(100), password: z.string().max(200), totpCode: z.string().max(10) });
+const enrolmentCodeSchema = z.strictObject({ branchId: z.enum(BRANCHES) });
+const resolveSchema = z.strictObject({ reason: z.string().trim().min(3).max(500) });
+const enrolSchema = z.strictObject({ deviceId: z.string().min(1).max(100), branchId: z.string().min(1).max(100), enrolmentCode: z.string().min(4).max(20), appVersion: z.string().max(40) });
+
+function parse<T extends z.ZodType>(schema: T, body: unknown, requestId: string): z.infer<T> {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw new BadRequestException({ code: 'OWNER_INVALID', message: 'Check the entered values.', requestId });
+  return parsed.data;
+}
+
+/** Owner web API (slice 4) and counter enrolment. Every handler here runs after ownerMiddleware. */
+export function ownerControllers(options: { db: SyncDatabase; logger: LoggerService; now: () => Date; ownerKey: Buffer | null }) {
+  const { db, logger, now } = options;
+  const key = (requestId: string) => {
+    if (!options.ownerKey) throw new ServiceUnavailableException({ code: 'OWNER_NOT_CONFIGURED', message: 'Owner sign-in is not set up on this server (OWNER_TOTP_KEY).', requestId });
+    return options.ownerKey;
+  };
+  const owner = (request: OwnerRequest) => request.owner!;
+  const inputError = (error: unknown, requestId: string): never => {
+    if (error instanceof OwnerInputError) throw new BadRequestException({ code: 'OWNER_INVALID', message: error.message, requestId });
+    throw error;
+  };
+
+  @Controller('api/owner')
+  class OwnerController {
+    @Post('session')
+    @HttpCode(200)
+    async signIn(@Req() request: OwnerRequest, @Res({ passthrough: true }) response: ServerResponse, @Body() body: unknown) {
+      const input = parse(signInSchema, body, request.requestId);
+      try {
+        const session = await signIn(db, key(request.requestId), { ...input, now: now() });
+        const secure = (request.socket as TLSSocket).encrypted ? '; Secure' : '';
+        response.setHeader('set-cookie', `${COOKIE}=${session.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${OWNER_LIMITS.sessionMs / 1000}${secure}`);
+        logger.log('owner.signed_in', { requestId: request.requestId, ownerId: session.owner.id });
+        return session.owner;
+      } catch (error) {
+        if (!(error instanceof OwnerAuthError)) throw error;
+        // The reason is logged for the operator; the response is the same for every failure.
+        logger.warn('owner.sign_in_failed', { requestId: request.requestId, reason: error.reason, remoteAddress: request.socket.remoteAddress });
+        throw new UnauthorizedException({ code: 'SIGN_IN_FAILED', message: error.message, requestId: request.requestId });
+      }
+    }
+
+    @Delete('session')
+    @HttpCode(204)
+    async signOut(@Req() request: OwnerRequest, @Res({ passthrough: true }) response: ServerResponse) {
+      await signOut(db, readCookie(request)!);
+      response.setHeader('set-cookie', `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`);
+      logger.log('owner.signed_out', { requestId: request.requestId, ownerId: owner(request).id });
+    }
+
+    @Get('me')
+    me(@Req() request: OwnerRequest) {
+      return owner(request);
+    }
+
+    @Post('setup/start')
+    @HttpCode(200)
+    async setupStart(@Req() request: OwnerRequest, @Body() body: unknown) {
+      const input = parse(setupStartSchema, body, request.requestId);
+      try {
+        return await startSetup(db, key(request.requestId), input.setupToken, now());
+      } catch (error) {
+        if (error instanceof OwnerInputError) logger.warn('owner.setup_refused', { requestId: request.requestId, reason: error.message });
+        return inputError(error, request.requestId);
+      }
+    }
+
+    @Post('setup/complete')
+    @HttpCode(200)
+    async setupComplete(@Req() request: OwnerRequest, @Body() body: unknown) {
+      const input = parse(setupCompleteSchema, body, request.requestId);
+      try {
+        const done = await completeSetup(db, key(request.requestId), { ...input, now: now() });
+        logger.log('owner.setup_completed', { requestId: request.requestId, ownerId: done.id });
+        return { email: done.email };
+      } catch (error) {
+        if (error instanceof OwnerInputError) logger.warn('owner.setup_refused', { requestId: request.requestId, reason: error.message });
+        return inputError(error, request.requestId);
+      }
+    }
+
+    /** The addresses counters can use to reach this server (shown when connecting a counter). */
+    @Get('server-info')
+    serverInfo(@Req() request: OwnerRequest) {
+      const addresses = Object.values(networkInterfaces()).flat()
+        .filter(address => address && address.family === 'IPv4' && !address.internal)
+        .map(address => address!.address);
+      return { port: request.socket.localPort, addresses };
+    }
+
+    @Get('counters')
+    counters() {
+      return listCounters(db);
+    }
+
+    @Post('counters/:deviceId/revoke')
+    @HttpCode(204)
+    async revoke(@Req() request: OwnerRequest, @Param('deviceId') deviceId: string) {
+      try {
+        await revokeCounter(db, deviceId, now());
+      } catch (error) {
+        return inputError(error, request.requestId);
+      }
+      logger.warn('device.revoked', { requestId: request.requestId, ownerId: owner(request).id, deviceId });
+    }
+
+    @Post('enrolment-codes')
+    @HttpCode(201)
+    async enrolmentCode(@Req() request: OwnerRequest, @Body() body: unknown) {
+      const input = parse(enrolmentCodeSchema, body, request.requestId);
+      const created = await createEnrolmentCode(db, { branchId: input.branchId, ownerId: owner(request).id, now: now() });
+      logger.log('enrolment.code_created', { requestId: request.requestId, ownerId: owner(request).id, branchId: input.branchId, expiresAt: created.expiresAt });
+      return created;
+    }
+
+    @Get('issues')
+    issues() {
+      return listOpenIssues(db);
+    }
+
+    @Post('issues/:issueId/resolve')
+    @HttpCode(200)
+    async resolve(@Req() request: OwnerRequest, @Param('issueId') issueId: string, @Body() body: unknown) {
+      const input = parse(resolveSchema, body, request.requestId);
+      if (!/^[0-9a-f-]{36}$/.test(issueId)) throw new BadRequestException({ code: 'OWNER_INVALID', requestId: request.requestId });
+      try {
+        const result = await resolveIssue(db, issueId, { by: owner(request).name, reason: input.reason, now: now(), ownerId: owner(request).id });
+        logger.log('sync.issue_resolved', { requestId: request.requestId, ownerId: owner(request).id, issueId, deviceId: result.deviceId, resumed: result.resumed });
+        return result;
+      } catch (error) {
+        if (error instanceof Error && /^(No issue|Issue .* is already)/.test(error.message)) throw new ConflictException({ code: 'ISSUE_NOT_OPEN', message: error.message, requestId: request.requestId });
+        throw error;
+      }
+    }
+  }
+
+  // Failed enrolment attempts per address, so short codes cannot be guessed. In memory: resets when the server restarts.
+  const failures = new Map<string, { count: number; until: number }>();
+  @Controller('sync/v1')
+  class EnrolController {
+    @Post('enrol')
+    @HttpCode(200)
+    async enrol(@Req() request: OwnerRequest, @Body() body: unknown) {
+      const address = request.socket.remoteAddress ?? 'unknown';
+      const record = failures.get(address);
+      if (record && record.count >= 10 && record.until > Date.now()) {
+        logger.warn('enrolment.rate_limited', { requestId: request.requestId, remoteAddress: address });
+        throw new HttpException({ code: 'ENROL_RATE_LIMITED', message: 'Too many wrong codes. Wait 15 minutes and try again.', requestId: request.requestId }, 429);
+      }
+      const input = parse(enrolSchema, body, request.requestId);
+      try {
+        const result = await enrolDevice(db, { deviceId: input.deviceId, branchId: input.branchId, code: input.enrolmentCode, appVersion: input.appVersion, now: now() });
+        failures.delete(address);
+        logger.log('enrolment.completed', { requestId: request.requestId, deviceId: input.deviceId, branchId: input.branchId, appVersion: input.appVersion, rekeyed: result.rekeyed });
+        return { secret: result.secret };
+      } catch (error) {
+        if (!(error instanceof EnrolmentError)) throw error;
+        if (error.reason === 'invalid_code') {
+          const current = failures.get(address);
+          failures.set(address, { count: (current && current.until > Date.now() ? current.count : 0) + 1, until: Date.now() + 15 * 60_000 });
+        }
+        logger.warn('enrolment.failed', { requestId: request.requestId, deviceId: input.deviceId, branchId: input.branchId, reason: error.reason, remoteAddress: address });
+        throw new HttpException({ code: `ENROL_${error.reason.toUpperCase()}`, message: error.message, requestId: request.requestId }, error.reason === 'revoked' ? 409 : 400);
+      }
+    }
+  }
+
+  return [OwnerController, EnrolController];
+}

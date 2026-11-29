@@ -12,7 +12,7 @@ function describe(status: CounterSyncStatus): string {
     case 'synced': return `Synced${status.lastSyncedAt ? ` at ${time(status.lastSyncedAt)}` : ''}${waiting}`;
     case 'offline': return `Offline${waiting} – saved on this laptop, will send when the server is back`;
     case 'paused': return `Sync paused${waiting} – contact the owner${ref(status)}`;
-    case 'refused': return `Server refused this counter – the owner must reconnect${ref(status)}`;
+    case 'refused': return `Server refused this counter – the owner can reconnect it with a new connection code${ref(status)}`;
     case 'error': return `Sync problem, retrying${waiting}${ref(status)}`;
   }
 }
@@ -21,6 +21,7 @@ function describe(status: CounterSyncStatus): string {
 export function SyncStatus({ signedIn, canConnect }: { signedIn: boolean; canConnect: boolean }) {
   const [status, setStatus] = useState<CounterSyncStatus | null>(null);
   const [open, setOpen] = useState(false);
+  const [server, setServer] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -38,7 +39,7 @@ export function SyncStatus({ signedIn, canConnect }: { signedIn: boolean; canCon
     setBusy(true);
     setError('');
     try {
-      await counterApi.connectSync(code);
+      await counterApi.connectSync(server, code);
       setCode('');
       setOpen(false);
       refresh();
@@ -67,15 +68,18 @@ export function SyncStatus({ signedIn, canConnect }: { signedIn: boolean; canCon
       {canConnect && (!connected || status.state === 'refused') && <button type="button" onClick={() => setOpen(!open)}>Connect to server</button>}
       {open && canConnect && (
         <form className="sync-connect" aria-label="Connect to server" onSubmit={event => { event.preventDefault(); void connect(); }}>
-          <p>Give the person running the server this counter's device ID. They will send back a connection code.</p>
-          <p>Device ID: <code data-testid="device-id">{status.deviceId}</code></p>
-          <label className="field">Connection code
-            <input type="password" autoComplete="off" spellCheck={false} value={code} onChange={e => setCode(e.target.value)} />
+          <p>In the owner app, open Counters and choose <strong>Make a connection code</strong> for this branch. Enter what it shows.</p>
+          <label className="field">Server address
+            <input autoComplete="off" spellCheck={false} placeholder="http://192.168.1.10:3100" value={server} onChange={e => setServer(e.target.value)} />
           </label>
+          <label className="field">Connection code
+            <input autoComplete="off" spellCheck={false} placeholder="ABCD-2345" maxLength={20} value={code} onChange={e => setCode(e.target.value.toUpperCase())} />
+          </label>
+          <p className="hint">This counter: <code data-testid="device-id">{status.deviceId}</code></p>
           {error && <p className="counter-error" role="alert">{error}</p>}
           <div className="form-actions">
             <button type="button" onClick={() => setOpen(false)}>Cancel</button>
-            <button type="submit" className="primary" disabled={busy || code.trim() === ''}>{busy ? 'Checking…' : 'Connect'}</button>
+            <button type="submit" className="primary" disabled={busy || code.trim() === '' || server.trim() === ''}>{busy ? 'Checking…' : 'Connect'}</button>
           </div>
         </form>
       )}

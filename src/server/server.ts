@@ -6,18 +6,26 @@ import {
   type INestApplication, type LoggerService,
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { resolve } from 'node:path';
 import type { Alerts } from './alerts.js';
+import { ownerControllers, ownerMiddleware } from './owner-routes.js';
 import { authenticateDevice, DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
 
 type TracedRequest = IncomingMessage & { requestId: string };
 
 /** One JSON object per line on stdout. Secrets and personal data are masked even if a caller passes them by mistake. */
 export const createJsonLogger = (): LoggerService => new ConsoleLogger('sync', {
-  json: true, flattenParams: true, redact: ['authorization', 'secret', 'customer', 'mobile', 'email', 'pin'],
+  json: true, flattenParams: true, redact: ['authorization', 'secret', 'customer', 'mobile', 'email', 'pin', 'password', 'totpCode', 'setupToken', 'sessionToken', 'enrolmentCode', 'cookie'],
 });
 
 /** Central sync API, slice 1: counters push their outbox. TLS terminates in front of this service (slice 7). */
-export async function createSyncServer(options: { db: SyncDatabase; logger?: LoggerService; now?: () => Date; alerts?: Pick<Alerts, 'paused'> }): Promise<INestApplication> {
+export async function createSyncServer(options: {
+  db: SyncDatabase; logger?: LoggerService; now?: () => Date; alerts?: Pick<Alerts, 'paused'>;
+  /** OWNER_TOTP_KEY; without it owner sign-in and setup answer 503. */
+  ownerKey?: Buffer | null;
+  /** Built owner web app (npm run owner:build), served at /owner. */
+  ownerStaticDir?: string;
+}): Promise<INestApplication> {
   const now = options.now ?? (() => new Date());
   const logger = options.logger ?? createJsonLogger();
 
@@ -71,7 +79,7 @@ export async function createSyncServer(options: { db: SyncDatabase; logger?: Log
     }
   }
 
-  @Module({ controllers: [SyncController] })
+  @Module({ controllers: [SyncController, ...ownerControllers({ db: options.db, logger, now, ownerKey: options.ownerKey ?? null })] })
   class SyncModule {}
 
   const application = await NestFactory.create(SyncModule, { logger, bodyParser: false });
@@ -93,6 +101,7 @@ export async function createSyncServer(options: { db: SyncDatabase; logger?: Log
     });
     next();
   });
+  application.use(ownerMiddleware({ db: options.db, logger, now, staticDir: options.ownerStaticDir ?? resolve(import.meta.dirname, '../../owner-dist') }));
   // 50 sales with many lines can exceed Express's 100 KB default.
   (application as INestApplication & { useBodyParser(type: 'json', options: { limit: string }): void }).useBodyParser('json', { limit: '1mb' });
   return application;

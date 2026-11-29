@@ -62,6 +62,7 @@ export async function authenticateDevice(db: SqlRunner, deviceId: string, secret
   if (!device) throw new DeviceAuthError('unknown_device');
   if (device.revoked_at !== null) throw new DeviceAuthError('device_revoked');
   if (!sameBytes(device.secret_hash, sha256(secret))) throw new DeviceAuthError('wrong_secret');
+  await db.query('UPDATE device SET last_seen_at = now() WHERE id = $1', [deviceId]);
   return { deviceId, branchId: device.branch_id, lastSequence: device.last_sequence, paused: device.paused_at !== null };
 }
 
@@ -196,13 +197,14 @@ export async function listOpenIssues(db: SqlRunner): Promise<IssueView[]> {
  * shortcut: there is no "skip this counter operation" yet; the counter only acknowledges applied or flagged, so a skipped
  * operation would be resent forever. Needs a new outcome and a counter change.
  */
-export async function resolveIssue(db: SyncDatabase, issueId: string, resolution: { by: string; reason: string; now: Date }): Promise<{ deviceId: string; resumed: boolean }> {
+export async function resolveIssue(db: SyncDatabase, issueId: string, resolution: { by: string; reason: string; now: Date; ownerId?: string }): Promise<{ deviceId: string; resumed: boolean }> {
   if (!resolution.by.trim() || !resolution.reason.trim()) throw new Error('Say who is resolving the issue and why');
   return db.transaction(async tx => {
     const [issue] = (await tx.query<{ device_id: string; kind: string; status: string }>('SELECT device_id, kind, status FROM sync_issue WHERE id = $1 FOR UPDATE', [issueId])).rows;
     if (!issue) throw new Error(`No issue ${issueId}`);
     if (issue.status !== 'open') throw new Error(`Issue ${issueId} is already ${issue.status}`);
-    await tx.query("UPDATE sync_issue SET status = 'resolved', resolved_at = $2, resolved_by = $3, resolution = $4 WHERE id = $1", [issueId, resolution.now, resolution.by.trim(), resolution.reason.trim()]);
+    await tx.query("UPDATE sync_issue SET status = 'resolved', resolved_at = $2, resolved_by = $3, resolution = $4, resolved_by_owner_id = $5 WHERE id = $1",
+      [issueId, resolution.now, resolution.by.trim(), resolution.reason.trim(), resolution.ownerId ?? null]);
     const resumed = issue.kind === 'integrity'
       && (await tx.query('UPDATE device SET paused_at = NULL WHERE id = $1 AND paused_at IS NOT NULL RETURNING id', [issue.device_id])).rows.length > 0;
     return { deviceId: issue.device_id, resumed };

@@ -16,6 +16,9 @@ model Device {
   pausedAt     DateTime? @map("paused_at") @db.Timestamptz(3)
   revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(3)
   enrolledAt   DateTime  @default(now()) @map("enrolled_at") @db.Timestamptz(3)
+  /// Last authenticated contact (push or device check), for the owner's Counters page.
+  lastSeenAt   DateTime? @map("last_seen_at") @db.Timestamptz(3)
+  appVersion   String?   @map("app_version")
 
   operations SyncOperation[]
   issues     SyncIssue[]
@@ -58,6 +61,8 @@ model SyncIssue {
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   resolvedAt  DateTime? @map("resolved_at") @db.Timestamptz(3)
   resolvedBy  String?   @map("resolved_by")
+  /// Set when resolved in the owner web app (D2: the owner resolves every issue).
+  resolvedByOwnerId String? @map("resolved_by_owner_id") @db.Uuid
   resolution  String?
 
   device Device @relation(fields: [deviceId], references: [id])
@@ -248,4 +253,62 @@ model SerialUnit {
   updatedAt DateTime @map("updated_at") @db.Timestamptz(3)
 
   @@map("serial_unit")
+}
+
+// --- Slice 4: owner web app (D8) and enrolment codes.
+
+/// The owner's web account. Active only after setup: a password plus a confirmed authenticator code.
+model OwnerAccount {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email          String    @unique
+  name           String
+  /// scrypt, as for counter PINs.
+  passwordHash   String?   @map("password_hash")
+  /// AES-256-GCM with OWNER_TOTP_KEY; the server must read it, so it cannot be a hash.
+  totpSecretEnc  Bytes?    @map("totp_secret_enc")
+  /// Last accepted 30-second step, so a code cannot be used twice.
+  totpLastStep   BigInt    @default(0) @map("totp_last_step")
+  active         Boolean   @default(false)
+  failedAttempts Int       @default(0) @map("failed_attempts")
+  lockedUntil    DateTime? @map("locked_until") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("owner_account")
+}
+
+/// One-time setup or recovery link. Only the token's hash is stored.
+model OwnerSetupLink {
+  tokenHash      Bytes     @id @map("token_hash")
+  ownerId        String    @map("owner_id") @db.Uuid
+  /// The authenticator secret offered on this link, until a code confirms it.
+  pendingTotpEnc Bytes?    @map("pending_totp_enc")
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt         DateTime? @map("used_at") @db.Timestamptz(3)
+
+  @@index([ownerId])
+  @@map("owner_setup_link")
+}
+
+model OwnerSession {
+  tokenHash  Bytes    @id @map("token_hash")
+  ownerId    String   @map("owner_id") @db.Uuid
+  createdAt  DateTime @map("created_at") @db.Timestamptz(3)
+  lastSeenAt DateTime @map("last_seen_at") @db.Timestamptz(3)
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@index([ownerId])
+  @@map("owner_session")
+}
+
+/// Short-lived, single-use code the owner gives a counter to connect (replaces sync:register-device).
+model EnrolmentCode {
+  codeHash   Bytes     @id @map("code_hash")
+  branchId   String    @map("branch_id")
+  createdBy  String    @map("created_by") @db.Uuid
+  createdAt  DateTime  @map("created_at") @db.Timestamptz(3)
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt     DateTime? @map("used_at") @db.Timestamptz(3)
+  usedByDevice String? @map("used_by_device")
+
+  @@map("enrolment_code")
 }

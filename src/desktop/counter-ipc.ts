@@ -4,7 +4,7 @@ import { app, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { openCounterDatabase } from '../counter/database.js';
 import { createFileLog, describeError, type CounterLog } from '../counter/log.js';
-import { checkConnection, ConnectionCheckError, isAllowedServerUrl, parseConnectionCode } from '../counter/sync-connect.js';
+import { checkConnection, ConnectionCheckError, enrolCounter, isAllowedServerUrl, parseServerAddress } from '../counter/sync-connect.js';
 import { createSyncRunner } from '../counter/sync-runner.js';
 import { sendBillEmail, type EmailConfig } from '../counter/email.js';
 import type { ShopProfile } from '../counter/invoice.js';
@@ -132,18 +132,19 @@ export function registerCounter(): () => void {
     if (!session.signedIn()) throw new Error('Sign in first');
     await sync.syncNow();
   });
-  handle('counter:connectSync', z.object({ code: z.string().min(1).max(500) }).strict(), async ({ code }) => {
+  handle('counter:connectSync', z.object({ server: z.string().min(1).max(200), code: z.string().min(4).max(20) }).strict(), async ({ server, code }) => {
     const user = session.authorize('users.manage', 'Only the owner can connect this counter to the server');
     const current = device();
     if (!current) throw new Error('Counter is not provisioned');
-    const { url, secret } = parseConnectionCode(code, session.testMode());
+    const url = parseServerAddress(server, session.testMode());
     try {
+      const secret = await enrolCounter({ url, deviceId: String(current.id), branchId: String(current.branch_id), code, appVersion: app.getVersion() });
+      // The secret was just issued, so this mainly proves the round trip; it also catches a server on another branch.
       const checked = await checkConnection({ url, secret, deviceId: String(current.id) }, String(current.branch_id));
       syncConfig.save({ url, secret });
       log('info', 'sync.connected', { userId: user.userId, server: url, deviceId: current.id, serverLastSequence: checked.lastSequence, serverPaused: checked.paused });
     } catch (error) {
       log('warn', 'sync.connect_failed', { userId: user.userId, server: url, deviceId: current.id, requestId: error instanceof ConnectionCheckError ? error.requestId : null, error: describeError(error) });
-      // The check's messages are written for the owner; anything else is a plain message too.
       throw new Error(error instanceof ConnectionCheckError ? error.message : (error as Error).message);
     }
     sync.nudge();

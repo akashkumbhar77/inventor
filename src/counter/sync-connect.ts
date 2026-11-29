@@ -18,22 +18,40 @@ export const isAllowedServerUrl = (url: string, testMode: boolean): boolean => {
 };
 
 /**
- * Reads a connection code (`<server URL>#<device secret>`, printed by `sync:register-device`).
+ * Reads the server address the owner app shows (e.g. http://192.168.1.10:3100).
  * shortcut: test-mode counters may use http:// to a local or private address so the branch laptops can sync with a
  * development server on the shop network; real (go-live) counters require https://. Upgrade when hosting (D5) exists.
  */
-export function parseConnectionCode(code: string, testMode: boolean): { url: string; secret: string } {
+export function parseServerAddress(address: string, testMode: boolean): string {
   let parsed: URL;
   try {
-    parsed = new URL(code.trim());
+    parsed = new URL(address.trim());
   } catch {
-    throw new Error('That is not a connection code. Copy the whole line the server printed.');
+    throw new Error('Enter the server address shown in the owner app, e.g. http://192.168.1.10:3100');
   }
-  const secret = parsed.hash.slice(1);
-  if (!/^[\w-]{32,}$/.test(secret)) throw new Error('That connection code is incomplete. Copy the whole line the server printed.');
-  if (parsed.protocol === 'https:') return { url: parsed.origin, secret };
-  if (parsed.protocol === 'http:' && testMode && isLocalHost(parsed.hostname)) return { url: parsed.origin, secret };
+  if (isAllowedServerUrl(parsed.origin, testMode)) return parsed.origin;
   throw new Error(testMode ? 'Use https://, or http:// only to this computer or the shop network.' : 'The server address must start with https://.');
+}
+
+/** Trades the owner's one-time connection code for this counter's device secret. */
+export async function enrolCounter(input: { url: string; deviceId: string; branchId: string; code: string; appVersion: string }, send: typeof fetch = fetch): Promise<string> {
+  const requestId = randomUUID();
+  let response: Response;
+  try {
+    response = await send(new URL('/sync/v1/enrol', input.url), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-request-id': requestId },
+      body: JSON.stringify({ deviceId: input.deviceId, branchId: input.branchId, enrolmentCode: input.code.trim(), appVersion: input.appVersion }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (error) {
+    throw new ConnectionCheckError(`Could not reach the server at ${input.url}. Check it is running and this laptop is on the same network.`, requestId, { cause: error });
+  }
+  const body = await response.json().catch(() => ({})) as { secret?: unknown; message?: unknown };
+  if (!response.ok || typeof body.secret !== 'string') {
+    throw new ConnectionCheckError(`${typeof body.message === 'string' ? body.message : `The server refused the code (HTTP ${response.status}).`} (ref ${requestId.slice(0, 8)})`, requestId);
+  }
+  return body.secret;
 }
 
 export class ConnectionCheckError extends Error {

@@ -33,7 +33,7 @@ beforeEach(async () => {
   brevoStatus = 201;
   ({ db, close: closeDb } = await openTestDatabase(logger));
   await db.query("INSERT INTO device (id, branch_id, secret_hash) VALUES ('device-a', 'branch-a', $1)", [createHash('sha256').update('secret-a').digest()]);
-  alerts = createEmailAlerts({ email: { apiKey: 'test-key', senderEmail: 'sync@example.com', senderName: 'Stockroom sync' }, ownerEmail: OWNER, db, logger, fetch: brevo });
+  alerts = createEmailAlerts({ email: { apiKey: 'test-key', senderEmail: 'sync@example.com', senderName: 'Stockroom sync' }, ownerEmail: OWNER, db, logger, fetch: brevo, ownerAppUrl: 'http://127.0.0.1:3100/owner/' });
 });
 
 afterEach(async () => {
@@ -54,7 +54,9 @@ describe('owner alerts (D2)', () => {
     expect(sent[0]!.subject).toBe('Sync paused: counter device-a (branch-a)');
     const [issue] = (await db.query<{ id: string }>('SELECT id FROM sync_issue')).rows;
     expect(sent[0]!.text).toContain('Reason: sequence_gap – Expected sequence 1, received 5');
-    expect(sent[0]!.text).toContain(`npm run sync:resolve -- ${issue!.id}`);
+    expect(sent[0]!.text).toContain(`Issue: ${issue!.id}`);
+    expect(sent[0]!.text).toContain('http://127.0.0.1:3100/owner/');
+    expect(sent[0]!.text).not.toContain('npm run');
     expect(sent[0]!.text).toContain('Server log reference: request-1');
     expect(logs.find(entry => entry.message === 'alert.sent')?.fields).toMatchObject({ kind: 'paused', issueId: issue!.id, deviceId: 'device-a' });
   });

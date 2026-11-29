@@ -57,7 +57,7 @@ try {
   assert.equal(await page.getByText('TEST MODE – bills are not valid').count(), 1);
   await page.getByTestId('sync-status').filter({ hasText: 'Not connected to server' }).waitFor();
   // Connecting needs the owner, even through the bridge directly.
-  assert.deepEqual(await page.evaluate(() => window.counter!.connectSync({ code: 'http://127.0.0.1:3100#xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' })), { ok: false, error: 'Sign in first' });
+  assert.deepEqual(await page.evaluate(() => window.counter!.connectSync({ server: 'http://127.0.0.1:3100', code: 'ABCD-2345' })), { ok: false, error: 'Sign in first' });
 
   // A set-up counter refuses setup again, so its branch and invoice series can never be reassigned.
   assert.deepEqual(await page.evaluate(() => window.counter!.setup({ branchCode: 'B', ownerName: 'Intruder', pin: '111111' })),
