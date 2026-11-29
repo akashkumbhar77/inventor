@@ -342,6 +342,24 @@ try {
   assert.deepEqual(await centralStock(), counterStock());
   step(`Owner changed the cable to ₹249 in the owner app while the cashier had it in an open bill; after Sync now the sale was refused once, then ${repriced} completed at ₹249; the owner app shows the change applied and stock still matches`);
 
+  // E3. D7: the same boxed cable exists at Branch B (inserted on the server here, standing in for Branch B's counter).
+  await central.query(`INSERT INTO product (branch_id, sku, name, price_paise, gst_rate_bp, hsn_code, price_version, serial_tracked, created_at, updated_at)
+    VALUES ('branch-b', 'B-000001', 'Type-C cable (Branch B)', 20900, 1800, '8544', 1, false, now(), now())`);
+  await central.query("INSERT INTO product_barcode (branch_id, code, sku, linked_at) VALUES ('branch-b', '2000001000991', 'B-000001', now())");
+  const feedBefore = Number((await central.query("SELECT COUNT(*)::int AS n FROM downlink_change WHERE branch_id = 'branch-a'")).rows[0].n);
+  await owner.reload();
+  await owner.getByRole('button', { name: 'Products' }).click();
+  const suggestion = owner.getByRole('region', { name: 'Same product at both branches?' });
+  await suggestion.getByText('Type-C cable (Branch B)').waitFor();
+  await suggestion.getByRole('button', { name: 'Same product – link them' }).click();
+  await owner.getByText('are now linked as the same product', { exact: false }).waitFor();
+  await owner.getByRole('row', { name: /Rehearsal cable/ }).getByText('Linked with B-000001 at Branch B').waitFor();
+  assert.equal(await owner.getByRole('region', { name: 'Same product at both branches?' }).count(), 0);
+  const groups = (await central.query<{ group_id: string | null }>("SELECT group_id FROM product WHERE (branch_id = 'branch-a' AND name = 'Rehearsal cable') OR sku = 'B-000001'")).rows;
+  assert.ok(groups.length === 2 && groups[0]!.group_id && groups[0]!.group_id === groups[1]!.group_id, 'both products share one group');
+  assert.equal(Number((await central.query("SELECT COUNT(*)::int AS n FROM downlink_change WHERE branch_id = 'branch-a'")).rows[0].n), feedBefore, 'nothing sent to counters');
+  step('The owner app suggested merging the Branch A cable with the Branch B product sharing its box barcode; the owner linked them in the browser, the products show each other, and nothing was sent to the counters');
+
   // F. A bad operation pauses this counter; the owner sees it and resolves it in the owner app.
   const badRequest = randomUUID();
   const bad = await fetch(`http://127.0.0.1:${port}/sync/v1/operations`, {
@@ -408,7 +426,7 @@ try {
   }
   assert.ok(counterLines.some(line => line.event === 'sync.state' && line.to === 'paused'));
   assert.ok(serverLines.some(line => line.message === 'sync.queue_paused' && line.requestId === badRequest));
-  for (const event of ['owner.setup_completed', 'owner.signed_in', 'staff.created', 'staff.updated', 'product.command_created', 'enrolment.code_created', 'enrolment.failed', 'enrolment.completed', 'sync.pulled', 'sync.issue_resolved', 'owner.signed_out']) {
+  for (const event of ['owner.setup_completed', 'owner.signed_in', 'staff.created', 'staff.updated', 'product.command_created', 'product.merge_decided', 'enrolment.code_created', 'enrolment.failed', 'enrolment.completed', 'sync.pulled', 'sync.issue_resolved', 'owner.signed_out']) {
     assert.ok(serverLines.some(line => line.message === event), `server log has ${event}`);
   }
   const centralText = JSON.stringify([

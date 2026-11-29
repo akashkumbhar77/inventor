@@ -317,7 +317,17 @@ Built, on branch `feature/sync-slice-5`. Server migration `20261130090000_staff_
 - **Rehearsal:** the owner changes a price while the cashier has the item in a bill. After Sync now the sale is refused once, then completes at the new price, and the owner app shows the change applied.
 - **New kinds of change need the app updated first.** A counter stops downloading at any kind it doesn't understand, including the staff changes queued behind it. Before the server publishes a new kind, every counter must be running an app version that understands it.
 
-Next in this step: merge proposals (D7) and restore as a new device (D3).
+**Product merges (D7)**, built on the same branch. Server migration `20261130150000_product_merges` adds `product.group_id` and `merge_decision`.
+- **Suggestions:** worked out on demand wherever products at different branches share a box barcode and haven't been linked or dismissed. They appear on the Products page under **Same product at both branches?**, with each side's name, SKU, price, stock and IMEI tracking.
+- **Same product – link them** gives both products one group. Linking a product that is already in a group joins the two groups. Reports will count a group as one item (step 5b).
+- **Not the same** records the decision, and the pair is never suggested again.
+- **Refusals:** a pair where one side is IMEI-tracked and the other isn't (make them match on the counters first), and a pair that no longer shares a barcode.
+- **Records:** every decision stores who made it and when, and is logged as `product.merge_decided`.
+- **Counters are not touched.** Each keeps its own SKUs, and nothing is added to the download feed; transfers (step 6) will use the groups.
+- **Rehearsal:** the owner links the Branch A cable with a Branch B product (placed directly on the server, standing in for a second counter) in the browser, and nothing is sent to the counters.
+- **Not built:** undoing a merge.
+
+Next in this step: restore as a new device (D3).
 
 ## 6. Guardrails and Blockers That Still Apply
 

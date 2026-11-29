@@ -52,7 +52,22 @@ export interface Product {
   priceVersion: number;
   serialTracked: boolean;
   stock: number;
+  linkedWith: { branchId: string; sku: string; name: string }[];
   command: { id: string; status: 'pending' | 'applied' | 'rejected'; changes: ProductChanges; reason: string | null; createdAt: string } | null;
+}
+
+export interface MergeSide {
+  branchId: string;
+  sku: string;
+  name: string;
+  pricePaise: number;
+  serialTracked: boolean;
+  stock: number;
+}
+export interface MergeSuggestion {
+  barcode: string;
+  a: MergeSide;
+  b: MergeSide;
 }
 
 export class SignedOut extends Error {}
@@ -94,6 +109,9 @@ export const ownerApi = {
   updateStaff: (id: string, input: { name?: string; role?: StaffRole; branchIds?: string[]; active?: boolean; pin?: string }) => call<StaffMember>('POST', `staff/${id}`, input),
   products: (branchId: string, background = false) => call<Product[]>('GET', `products?branchId=${branchId}`, undefined, background),
   editProduct: (branchId: string, sku: string, changes: ProductChanges) => call<{ id: string }>('POST', 'products/edit', { branchId, sku, changes }),
+  merges: () => call<MergeSuggestion[]>('GET', 'merges'),
+  decideMerge: (a: MergeSide, b: MergeSide, decision: 'merged' | 'dismissed') =>
+    call<{ groupId: string | null }>('POST', 'merges', { a: { branchId: a.branchId, sku: a.sku }, b: { branchId: b.branchId, sku: b.sku }, decision }),
   issues: (background = false) => call<Issue[]>('GET', 'issues', undefined, background),
   resolve: (issueId: string, reason: string) => call<{ deviceId: string; resumed: boolean }>('POST', `issues/${issueId}/resolve`, { reason }),
 };

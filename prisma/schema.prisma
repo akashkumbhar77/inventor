@@ -136,8 +136,11 @@ model Product {
   imeisPerUnit  Int?     @map("imeis_per_unit")
   createdAt     DateTime @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime @map("updated_at") @db.Timestamptz(3)
+  /// Products the owner confirmed are the same item at different branches share this ID (D7). Counters keep their own SKUs.
+  groupId       String?  @map("group_id") @db.Uuid
 
   @@id([branchId, sku])
+  @@index([groupId])
   @@map("product")
 }
 
@@ -364,4 +367,21 @@ model ProductCommand {
 
   @@index([branchId, sku, createdAt])
   @@map("product_command")
+}
+
+/// The owner's answer to a merge suggestion (D7). Suggestions themselves come from matching barcodes, on demand.
+model MergeDecision {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchA   String   @map("branch_a")
+  skuA      String   @map("sku_a")
+  branchB   String   @map("branch_b")
+  skuB      String   @map("sku_b")
+  /// merged | dismissed
+  decision  String
+  barcode   String
+  decidedBy String   @map("decided_by") @db.Uuid
+  decidedAt DateTime @map("decided_at") @db.Timestamptz(3)
+
+  @@unique([branchA, skuA, branchB, skuB])
+  @@map("merge_decision")
 }

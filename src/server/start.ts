@@ -22,7 +22,7 @@ const pool = new pg.Pool({ connectionString: databaseUrl, max: 10, connectionTim
 
 try {
   // shortcut: checks one table from the first and the newest migration; add the newest table here with each migration.
-  const { rows } = await pool.query<{ first: string | null; newest: string | null }>("SELECT to_regclass('sync_operation') AS first, to_regclass('product_command') AS newest");
+  const { rows } = await pool.query<{ first: string | null; newest: string | null }>("SELECT to_regclass('sync_operation') AS first, to_regclass('merge_decision') AS newest");
   if (rows[0]?.first === null || rows[0]?.newest === null) {
     logger.fatal?.('startup.schema_missing', { hint: 'Apply the reviewed migration: npx prisma migrate deploy' });
     process.exit(1);

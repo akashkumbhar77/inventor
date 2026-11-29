@@ -12,7 +12,7 @@ import {
   authenticateOwner, BRANCHES, completeSetup, createEnrolmentCode, enrolDevice, EnrolmentError, listCounters, OWNER_LIMITS, OwnerAuthError, OwnerInputError,
   revokeCounter, signIn, signOut, startSetup, type OwnerView,
 } from './owner.js';
-import { createProductCommand, listProducts, productChangesSchema } from './products.js';
+import { createProductCommand, decideMerge, listMergeSuggestions, listProducts, productChangesSchema } from './products.js';
 import { createStaff, listStaff, STAFF_ROLES, updateStaff } from './staff.js';
 import { listOpenIssues, resolveIssue, type SyncDatabase } from './sync.js';
 
@@ -262,6 +262,26 @@ export function ownerControllers(options: { db: SyncDatabase; logger: LoggerServ
         const command = await createProductCommand(db, { ...input, ownerId: owner(request).id, now: now() });
         logger.log('product.command_created', { requestId: request.requestId, ownerId: owner(request).id, commandId: command.id, branchId: input.branchId, sku: input.sku, fields: Object.keys(input.changes) });
         return command;
+      } catch (error) {
+        return inputError(error, request.requestId);
+      }
+    }
+
+    @Get('merges')
+    merges() {
+      return listMergeSuggestions(db);
+    }
+
+    /** D7: the owner confirms (or dismisses) that two branch products are the same item. */
+    @Post('merges')
+    @HttpCode(200)
+    async decideMerge(@Req() request: OwnerRequest, @Body() body: unknown) {
+      const product = z.strictObject({ branchId: z.enum(BRANCHES), sku: z.string().min(1).max(100) });
+      const input = parse(z.strictObject({ a: product, b: product, decision: z.enum(['merged', 'dismissed']) }), body, request.requestId);
+      try {
+        const result = await decideMerge(db, { ...input, ownerId: owner(request).id, now: now() });
+        logger.log('product.merge_decided', { requestId: request.requestId, ownerId: owner(request).id, decision: input.decision, a: input.a, b: input.b, groupId: result.groupId });
+        return result;
       } catch (error) {
         return inputError(error, request.requestId);
       }
