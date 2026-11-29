@@ -2,6 +2,7 @@
 import type { CatalogItem, InvoiceView, RecentBill, ShopProfile } from '../../src/counter/invoice.js';
 import type { SaleRequest, SaleResult } from '../../src/counter/sale.js';
 import type { NewProduct, ProductEdit, StockAdjustment, StockReceipt } from '../../src/counter/stock.js';
+import type { SyncStatus } from '../../src/counter/sync-runner.js';
 export type { ProductEdit, StockAdjustment };
 
 export type { CatalogItem, InvoiceView, RecentBill, ShopProfile };
@@ -12,9 +13,11 @@ export interface Capabilities {
   canSell: boolean;
   canAdjust: boolean;
   canSeeValue: boolean;
+  canManageDevices: boolean;
 }
+export type CounterSyncStatus = SyncStatus & { deviceId: string | null; server: string | null };
 
-type Bridge = Record<'shop' | 'setup' | 'users' | 'signIn' | 'signOut' | 'catalog' | 'completeSale' | 'recentBills' | 'addProduct' | 'linkBarcode' | 'receiveStock' | 'adjustStock' | 'stockValue' | 'findPhone' | 'editProduct' | 'invoice' | 'openWhatsApp' | 'emailBill', (input?: unknown) => Promise<unknown>>;
+type Bridge = Record<'shop' | 'setup' | 'users' | 'signIn' | 'signOut' | 'catalog' | 'completeSale' | 'recentBills' | 'addProduct' | 'linkBarcode' | 'receiveStock' | 'adjustStock' | 'stockValue' | 'findPhone' | 'editProduct' | 'invoice' | 'openWhatsApp' | 'emailBill' | 'syncStatus' | 'syncNow' | 'connectSync', (input?: unknown) => Promise<unknown>>;
 type Response<T> = { ok: true; value: T } | { ok: false; error: string };
 
 declare global {
@@ -50,4 +53,7 @@ export const counterApi = {
   invoice: (saleId: string) => call<InvoiceView>('invoice', saleId),
   openWhatsApp: (saleId: string, mobile?: string) => call<void>('openWhatsApp', mobile ? { saleId, mobile } : { saleId }),
   emailBill: (saleId: string, email: string) => call<void>('emailBill', { saleId, email }),
+  syncStatus: () => call<CounterSyncStatus>('syncStatus'),
+  syncNow: () => call<void>('syncNow'),
+  connectSync: (code: string) => call<void>('connectSync', { code }),
 };

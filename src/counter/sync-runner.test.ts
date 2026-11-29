@@ -1,0 +1,238 @@
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:net';
+import { readFileSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+import { PGlite } from '@electric-sql/pglite';
+import type { INestApplication, LoggerService } from '@nestjs/common';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Actor } from '../domain/permissions.js';
+import { createSyncServer } from '../server/server.js';
+import { openCounterDatabase } from './database.js';
+import type { LogLevel } from './log.js';
+import { completeSale } from './sale.js';
+import type { SyncTarget } from './sync-client.js';
+import { checkConnection, parseConnectionCode } from './sync-connect.js';
+import { createSyncRunner, SLOW_RETRY_MS, SYNC_INTERVAL_MS } from './sync-runner.js';
+
+const NOW = Date.parse('2026-11-28T10:00:00Z');
+const cashier: Actor = { userId: 'user-cashier-a', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 };
+const migration = readFileSync(new URL('../../prisma/migrations/20261129000000_sync_slice_1/migration.sql', import.meta.url), 'utf8');
+const silent: LoggerService = { log() {}, warn() {}, error() {} };
+
+let server: PGlite;
+let application: INestApplication;
+let counter: DatabaseSync;
+let target: SyncTarget | null;
+let timers: { run: () => void; ms: number; cancelled: boolean }[];
+let logs: { level: LogLevel; event: string; fields: Record<string, unknown> }[];
+let sales = 0;
+
+function sell() {
+  completeSale(counter, cashier, { checkoutId: `c-${sales}`, branchId: 'branch-a', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1 }], payment: { method: 'upi' } }, NOW + sales);
+  sales += 1;
+}
+const serverSales = async () => (await server.query<{ n: number }>('SELECT COUNT(*)::int AS n FROM sale')).rows[0]!.n;
+const lastTimer = () => timers.filter(timer => !timer.cancelled).at(-1);
+
+function runner(fetchImpl?: typeof fetch) {
+  return createSyncRunner({
+    database: counter, target: () => target, fetch: fetchImpl, now: () => NOW, random: () => 0.5,
+    log: (level, event, fields = {}) => logs.push({ level, event, fields }),
+    schedule: (run, ms) => {
+      const timer = { run, ms, cancelled: false };
+      timers.push(timer);
+      return timer;
+    },
+    cancel: handle => { (handle as { cancelled: boolean }).cancelled = true; },
+  });
+}
+
+beforeEach(async () => {
+  timers = [];
+  logs = [];
+  sales = 0;
+  server = new PGlite();
+  await server.exec(migration);
+  await server.query("INSERT INTO device (id, branch_id, secret_hash) VALUES ('device-a', 'branch-a', $1)", [createHash('sha256').update('secret-a').digest()]);
+  application = await createSyncServer({ db: server, logger: silent });
+  await application.listen(0, '127.0.0.1');
+  target = { url: await application.getUrl(), deviceId: 'device-a', secret: 'secret-a' };
+  counter = openCounterDatabase(':memory:');
+  counter.exec(`
+    INSERT INTO devices (id, branch_id, branch_code) VALUES ('device-a', 'branch-a', 'A');
+    INSERT INTO products (sku, name, price_paise, price_version, active, hsn_code, gst_rate_bp) VALUES ('DEMO-CABLE-01', 'Demo USB-C cable', 29900, 1, 1, '8544', 1800);
+    INSERT INTO inventory (branch_id, sku, quantity) VALUES ('branch-a', 'DEMO-CABLE-01', 100);
+  `);
+});
+
+afterEach(async () => {
+  if (counter.isOpen) counter.close();
+  await application.close();
+  await server.close();
+});
+
+describe('background sync runner', () => {
+  it('does nothing until the counter is connected', async () => {
+    target = null;
+    sell();
+    const sync = runner();
+
+    await sync.syncNow();
+
+    expect(sync.status()).toMatchObject({ state: 'not_connected', pending: 1 });
+    expect(timers).toEqual([]);
+  });
+
+  it('pushes after a sale, then checks again every 30 seconds', async () => {
+    sell();
+    const sync = runner();
+
+    await sync.syncNow();
+
+    expect(sync.status()).toMatchObject({ state: 'synced', pending: 0, lastSyncedAt: new Date(NOW).toISOString(), requestId: null });
+    expect(lastTimer()?.ms).toBe(SYNC_INTERVAL_MS);
+    expect(await serverSales()).toBe(1);
+    expect(logs.map(entry => entry.event)).toEqual(['sync.pushed', 'sync.state']);
+    expect(logs[0]!.fields).toMatchObject({ sent: 1, acknowledged: 1, paused: false });
+    expect((logs[0]!.fields.requestIds as string[])).toHaveLength(1);
+  });
+
+  it('keeps bills queued while offline, backs off, and catches up when the server returns', async () => {
+    sell();
+    sell();
+    const realUrl = target!.url;
+    // A port that was just free: nothing listens, so the connection is refused.
+    const closed = createServer().listen(0, '127.0.0.1');
+    await new Promise(resolve => closed.once('listening', resolve));
+    const { port } = closed.address() as { port: number };
+    await new Promise(resolve => closed.close(resolve));
+    target = { ...target!, url: `http://127.0.0.1:${port}` };
+    const sync = runner();
+
+    await sync.syncNow();
+    expect(sync.status()).toMatchObject({ state: 'offline', pending: 2 });
+    expect(lastTimer()?.ms).toBe(5_000);
+    await sync.syncNow();
+    expect(lastTimer()?.ms).toBe(10_000);
+    const failed = logs.filter(entry => entry.event === 'sync.failed');
+    expect(failed.map(entry => entry.fields.kind)).toEqual(['offline', 'offline']);
+    // The real reason and the request ID survive, so "server down" can be told from "wrong address".
+    expect(JSON.stringify(failed[0]!.fields.error)).toContain('ECONNREFUSED');
+    expect(failed[0]!.fields.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sync.status().requestId).toBe(failed[1]!.fields.requestId);
+    expect(logs.filter(entry => entry.event === 'sync.state')).toHaveLength(1); // offline is logged once, not every retry
+
+    target = { ...target!, url: realUrl };
+    lastTimer()!.run();
+    await sync.syncNow();
+    expect(sync.status()).toMatchObject({ state: 'synced', pending: 0 });
+    expect(await serverSales()).toBe(2);
+    expect(lastTimer()?.ms).toBe(SYNC_INTERVAL_MS);
+  });
+
+  it('reports a refused device with the request ID and retries only every 5 minutes', async () => {
+    sell();
+    target = { ...target!, secret: 'not-the-secret' };
+    const sync = runner();
+
+    await sync.syncNow();
+
+    const status = sync.status();
+    expect(status).toMatchObject({ state: 'refused', pending: 1 });
+    expect(status.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(lastTimer()?.ms).toBe(SLOW_RETRY_MS);
+    expect(logs.find(entry => entry.event === 'sync.failed')).toMatchObject({ level: 'error', fields: { kind: 'refused', status: 401, code: 'DEVICE_UNAUTHENTICATED', requestId: status.requestId } });
+  });
+
+  it('shows a paused queue and checks back every 5 minutes', async () => {
+    sell();
+    sell();
+    counter.exec('UPDATE outbox SET sequence = sequence + 10 WHERE sequence = 1');
+    const sync = runner();
+
+    await sync.syncNow();
+
+    expect(sync.status()).toMatchObject({ state: 'paused', pending: 2 });
+    expect(sync.status().requestId).not.toBeNull();
+    expect(lastTimer()?.ms).toBe(SLOW_RETRY_MS);
+  });
+
+  it('sends a sale made during a round straight after it', async () => {
+    sell();
+    let release: () => void = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let calls = 0;
+    const sync = runner(async (url, init) => {
+      calls += 1;
+      if (calls === 1) await gate;
+      return fetch(url, init);
+    });
+
+    const first = sync.syncNow();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    sell();
+    sync.nudge();
+    release();
+    await first;
+    await new Promise(resolve => setTimeout(resolve, 200));
+
+    expect(calls).toBe(2);
+    expect(sync.status()).toMatchObject({ state: 'synced', pending: 0 });
+    expect(await serverSales()).toBe(2);
+  });
+
+  it('stops quietly when the app quits mid-push, and the resend after restart lands once', async () => {
+    sell();
+    let release: () => void = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const sync = runner(async (url, init) => {
+      const response = await fetch(url, init);
+      await gate;
+      return response;
+    });
+
+    const inFlight = sync.syncNow();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    sync.stop();
+    counter.close();
+    release();
+    await expect(inFlight).resolves.toBeUndefined();
+    expect(logs.filter(entry => entry.level === 'error')).toEqual([]);
+    expect(timers.filter(timer => !timer.cancelled)).toEqual([]);
+    expect(await serverSales()).toBe(1);
+  });
+
+  it('never logs the device secret', async () => {
+    sell();
+    const sync = runner();
+    await sync.syncNow();
+    target = { ...target!, secret: 'guessed-secret-123' };
+    sell();
+    await sync.syncNow();
+
+    expect(JSON.stringify(logs)).not.toMatch(/secret-a|guessed-secret-123/);
+  });
+});
+
+describe('connecting a counter', () => {
+  const secret = 'a'.repeat(43);
+
+  it('accepts https anywhere, and http only to a local or shop-network address in test mode', () => {
+    expect(parseConnectionCode(` https://sync.example.com/ignored#${secret} `, false)).toEqual({ url: 'https://sync.example.com', secret });
+    for (const host of ['127.0.0.1:3100', 'localhost:3100', '192.168.1.10:3100', '10.0.0.5', '172.20.1.1']) {
+      expect(parseConnectionCode(`http://${host}#${secret}`, true).secret).toBe(secret);
+    }
+    expect(() => parseConnectionCode(`http://192.168.1.10:3100#${secret}`, false)).toThrow('https://');
+    expect(() => parseConnectionCode(`http://sync.example.com#${secret}`, true)).toThrow('shop network');
+    expect(() => parseConnectionCode(`http://172.32.0.1#${secret}`, true)).toThrow('shop network');
+    expect(() => parseConnectionCode('https://sync.example.com#short', true)).toThrow('incomplete');
+    expect(() => parseConnectionCode('not a code', true)).toThrow('not a connection code');
+  });
+
+  it('checks the code with the server before it is saved', async () => {
+    expect(await checkConnection(target!, 'branch-a')).toEqual({ lastSequence: 0, paused: false });
+    await expect(checkConnection({ ...target!, secret: 'wrong' }, 'branch-a')).rejects.toThrow('did not accept this code for device device-a');
+    await expect(checkConnection(target!, 'branch-b')).rejects.toThrow('This code is for branch-a, but this counter is branch-b');
+    await expect(checkConnection({ ...target!, url: 'http://127.0.0.1:9' }, 'branch-a')).rejects.toThrow('Could not reach the server');
+  });
+});

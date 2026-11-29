@@ -53,8 +53,11 @@ try {
   assert.equal(page.url(), 'stockroom://app/counter.html');
   assert.equal(await page.evaluate(() => 'require' in window), false);
   assert.deepEqual(await page.evaluate(() => Object.keys(window.counter ?? {}).sort()),
-    ['addProduct', 'adjustStock', 'catalog', 'completeSale', 'editProduct', 'emailBill', 'findPhone', 'invoice', 'linkBarcode', 'openWhatsApp', 'receiveStock', 'recentBills', 'setup', 'shop', 'signIn', 'signOut', 'stockValue', 'users']);
+    ['addProduct', 'adjustStock', 'catalog', 'completeSale', 'connectSync', 'editProduct', 'emailBill', 'findPhone', 'invoice', 'linkBarcode', 'openWhatsApp', 'receiveStock', 'recentBills', 'setup', 'shop', 'signIn', 'signOut', 'stockValue', 'syncNow', 'syncStatus', 'users']);
   assert.equal(await page.getByText('TEST MODE – bills are not valid').count(), 1);
+  await page.getByTestId('sync-status').filter({ hasText: 'Not connected to server' }).waitFor();
+  // Connecting needs the owner, even through the bridge directly.
+  assert.deepEqual(await page.evaluate(() => window.counter!.connectSync({ code: 'http://127.0.0.1:3100#xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' })), { ok: false, error: 'Sign in first' });
 
   // A set-up counter refuses setup again, so its branch and invoice series can never be reassigned.
   assert.deepEqual(await page.evaluate(() => window.counter!.setup({ branchCode: 'B', ownerName: 'Intruder', pin: '111111' })),
@@ -243,6 +246,7 @@ try {
   assert.deepEqual(await page.evaluate(() => window.counter!.completeSale({ checkoutId: 'm-1', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, priceVersion: 1 }], payment: { method: 'upi' } })),
     { ok: false, error: 'Not authorized to sell at this branch, or the sign-in has expired' });
   assert.deepEqual(await page.evaluate(() => window.counter!.stockValue()), { ok: false, error: 'Only the owner can see stock value' });
+  assert.deepEqual(await page.evaluate(() => window.counter!.syncNow()), { ok: true, value: undefined }); // any signed-in role may retry sync
   await page.getByRole('searchbox', { name: 'Find product to correct' }).fill('cable');
   await page.keyboard.press('Enter');
   await page.getByRole('combobox', { name: 'Reason' }).selectOption('damaged');

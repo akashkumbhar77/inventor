@@ -2,11 +2,11 @@ import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  BadRequestException, Body, ConsoleLogger, Controller, Headers, HttpCode, InternalServerErrorException, Module, Post, Req, UnauthorizedException,
+  BadRequestException, Body, ConsoleLogger, Controller, Get, Headers, HttpCode, InternalServerErrorException, Module, Post, Req, UnauthorizedException,
   type INestApplication, type LoggerService,
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
+import { authenticateDevice, DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
 
 type TracedRequest = IncomingMessage & { requestId: string };
 
@@ -20,17 +20,41 @@ export async function createSyncServer(options: { db: SyncDatabase; logger?: Log
   const now = options.now ?? (() => new Date());
   const logger = options.logger ?? createJsonLogger();
 
+  /** Reads the device credentials or refuses with a logged reason. */
+  function credentials(requestId: string, deviceId: string | undefined, authorization: string | undefined): { deviceId: string; secret: string } {
+    const secret = /^Bearer (\S+)$/.exec(authorization ?? '')?.[1];
+    if (!deviceId || !secret) {
+      logger.warn('sync.auth_refused', { requestId, deviceId, reason: 'missing_credentials' });
+      throw new UnauthorizedException({ code: 'DEVICE_UNAUTHENTICATED', requestId });
+    }
+    return { deviceId, secret };
+  }
+  function refused(requestId: string, deviceId: string, error: DeviceAuthError): never {
+    logger.warn('sync.auth_refused', { requestId, deviceId, reason: error.message });
+    throw new UnauthorizedException({ code: 'DEVICE_UNAUTHENTICATED', requestId });
+  }
+
   @Controller('sync/v1')
   class SyncController {
+    /** Lets a counter check a connection code before saving it: right server, right device, right branch. */
+    @Get('device')
+    async device(@Req() request: TracedRequest, @Headers('x-device-id') deviceHeader: string | undefined, @Headers('authorization') authorization: string | undefined) {
+      const { requestId } = request;
+      const { deviceId, secret } = credentials(requestId, deviceHeader, authorization);
+      try {
+        return await authenticateDevice(options.db, deviceId, secret);
+      } catch (error) {
+        if (error instanceof DeviceAuthError) refused(requestId, deviceId, error);
+        logger.error('sync.device_check_failed', error, { requestId, deviceId });
+        throw new InternalServerErrorException({ code: 'SYNC_FAILED', message: 'The server could not check this device.', requestId });
+      }
+    }
+
     @Post('operations')
     @HttpCode(200)
-    async push(@Req() request: TracedRequest, @Headers('x-device-id') deviceId: string | undefined, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+    async push(@Req() request: TracedRequest, @Headers('x-device-id') deviceHeader: string | undefined, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
       const { requestId } = request;
-      const secret = /^Bearer (\S+)$/.exec(authorization ?? '')?.[1];
-      if (!deviceId || !secret) {
-        logger.warn('sync.auth_refused', { requestId, deviceId, reason: 'missing_credentials' });
-        throw new UnauthorizedException({ code: 'DEVICE_UNAUTHENTICATED', requestId });
-      }
+      const { deviceId, secret } = credentials(requestId, deviceHeader, authorization);
       const parsed = pushSchema.safeParse(body);
       if (!parsed.success) {
         logger.warn('sync.request_invalid', { requestId, deviceId, issues: parsed.error.issues.slice(0, 5).map(issue => `${issue.path.join('.')}: ${issue.message}`) });
@@ -39,10 +63,7 @@ export async function createSyncServer(options: { db: SyncDatabase; logger?: Log
       try {
         return await pushOperations(options.db, { deviceId, secret, operations: parsed.data.operations, now: now(), logger, requestId });
       } catch (error) {
-        if (error instanceof DeviceAuthError) {
-          logger.warn('sync.auth_refused', { requestId, deviceId, reason: error.message });
-          throw new UnauthorizedException({ code: 'DEVICE_UNAUTHENTICATED', requestId });
-        }
+        if (error instanceof DeviceAuthError) refused(requestId, deviceId, error);
         // Already logged with its stack by pushOperations; the counter gets the ID to quote.
         throw new InternalServerErrorException({ code: 'SYNC_FAILED', message: 'The server could not record this batch. It will be retried.', requestId });
       }

@@ -176,6 +176,33 @@ Logging (`src/server/server.ts`, `sync.ts`, `start.ts`): one JSON object per lin
 - The counter may send `x-request-id`; otherwise the server makes one. The ID is returned in the response header and in every error body, so a counter-side error can be matched to the server log.
 - Logs carry identifiers only: never payloads, secrets or customer details. The logger also masks `authorization`, `secret`, `customer`, `mobile`, `email` and `pin` keys as a backstop. The database URL is never logged (it can hold a password).
 
+### 5.2 Slice 2 progress (2026-11-29)
+
+Built, on branch `feature/sync-slice-2`:
+- **Background sync** in the Electron main process (`src/counter/sync-runner.ts`). It pushes straight after each sale, then every 30 seconds. After network or server errors it retries with growing delays (5 s up to 5 min). A paused or refused counter checks back every 5 minutes. Only one round runs at a time, and billing never waits for it. Quitting mid-push is safe because the resend deduplicates.
+- **A status strip** in the counter header (FR-15). It shows Not connected, Syncing, Synced at a time, Offline with the number waiting, Sync paused (contact the owner), Server refused this counter, or Sync problem. Paused and refused states show a short reference from the request ID. Signed-in staff get a Sync now button.
+- **Connecting**, owner only (`users.manage`). The owner opens Connect to server in the header, which shows this counter's device ID, and enters a code from `npm run sync:register-device -- <deviceId> <branch> <serverUrl>`. The code is checked with `GET /sync/v1/device` before it is saved, and the secret is encrypted with `safeStorage`. See [business decisions](BUSINESS_DECISIONS.md) §7 for this stand-in and the test-mode HTTP rule.
+- **Customer details are now left out by the counter itself.** `pushOutbox` removes `customer` before sending, which completes the D4/D6 follow-up.
+- **The counter's own log**: `<profile>/logs/counter.log`, JSON lines, one previous file kept after 5 MB.
+  - Startup and shutdown, with the number of changes waiting.
+  - Each push, with its request IDs, counts and duration.
+  - Each failure, with kind, status, code, request ID and the retry delay.
+  - State changes, connect attempts and who made them.
+  - Unexpected IPC errors (previously console only).
+  - No PINs, secrets, codes or customer details.
+- **Rehearsal** (`npm run rehearse:sync`) now uses the app's own sync. It passed on 2026-11-29:
+  - The owner bills before connecting, then connects in the app; the server being down and a wrong code are both refused.
+  - Waiting bills sync by themselves, and a new sale reaches the server within seconds.
+  - The server is killed; the strip shows Offline with the count waiting, and that survives an app restart.
+  - A lost acknowledgement is resent without duplicates.
+  - The strip shows a paused counter.
+  - Every request ID in the counter log appears in the server log.
+
+Known limits:
+- Only `sale.completed` is accepted (slice 3). **Do not connect the branch laptops yet:** any laptop where the owner added a product, linked a barcode, received stock or made a correction has those changes in its queue, and its first sync will pause.
+- A paused counter stays paused until resolution exists (slice 3); the strip tells staff to contact the owner.
+- Testing over the shop network needs the server started with `SYNC_HOST=0.0.0.0`, and the Mac's firewall must allow it.
+
 ## 6. Guardrails and Blockers That Still Apply
 
 - Human review is required for sync, security, financial logic, migrations and deployment (AGENTS.md). Agent-written migrations are not applied without approval.

@@ -25,7 +25,7 @@ export function createCounterSession(database: DatabaseSync, shop: ShopProfile, 
     users: () => listSignInUsers(database),
     /** True until go-live: bills are marked as test bills. */
     testMode: () => Number(database.prepare('SELECT test_mode FROM devices').get()?.test_mode ?? 1) === 1,
-    async signIn(userId: string, pin: string): Promise<{ userId: string; canManageStock: boolean; canSell: boolean; canAdjust: boolean; canSeeValue: boolean }> {
+    async signIn(userId: string, pin: string): Promise<{ userId: string; canManageStock: boolean; canSell: boolean; canAdjust: boolean; canSeeValue: boolean; canManageDevices: boolean }> {
       if (signingIn) throw new Error('Sign-in already in progress');
       signingIn = true;
       actor = null;
@@ -36,12 +36,20 @@ export function createCounterSession(database: DatabaseSync, shop: ShopProfile, 
         const allowed = (action: Parameters<typeof can>[1]) => can(actor!, action, branchId, clock());
         return {
           userId: actor.userId, canManageStock: allowed('product.edit') && allowed('stock.receive'),
-          canSell: allowed('sale.create'), canAdjust: allowed('stock.adjust'), canSeeValue: allowed('stock.value'),
+          canSell: allowed('sale.create'), canAdjust: allowed('stock.adjust'), canSeeValue: allowed('stock.value'), canManageDevices: allowed('users.manage'),
         };
       } finally {
         signingIn = false;
       }
     },
+    /** Throws unless the signed-in user may perform the action at this counter's branch; returns that user. */
+    authorize(action: Parameters<typeof can>[1], refusal: string): Actor {
+      const user = requireActor();
+      const branchId = String(database.prepare('SELECT branch_id FROM devices').get()?.branch_id);
+      if (!can(user, action, branchId, clock())) throw new Error(refusal);
+      return user;
+    },
+    signedIn: (): boolean => actor !== null,
     signOut(): void {
       actor = null;
     },

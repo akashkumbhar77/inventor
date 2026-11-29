@@ -24,6 +24,13 @@ export class SyncHttpError extends Error {
   }
 }
 
+/** The request never got an answer (server down, wrong address, timeout). The server may still have received it under `requestId`. */
+export class SyncNetworkError extends Error {
+  constructor(readonly requestId: string, cause: unknown) {
+    super(`Sync request ${requestId} got no answer`, { cause });
+  }
+}
+
 const responseSchema = z.object({
   paused: z.boolean(),
   results: z.array(z.object({ operationId: z.string(), outcome: z.enum(['applied', 'flagged', 'paused']) })),
@@ -48,12 +55,17 @@ export async function pushOutbox(database: DatabaseSync, target: SyncTarget, opt
     });
     const requestId = randomUUID();
     summary.requestIds.push(requestId);
-    const response = await send(new URL('/sync/v1/operations', target.url), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-device-id': target.deviceId, authorization: `Bearer ${target.secret}`, 'x-request-id': requestId },
-      body: JSON.stringify({ operations }),
-      signal: AbortSignal.timeout(30_000),
-    });
+    let response: Response;
+    try {
+      response = await send(new URL('/sync/v1/operations', target.url), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-device-id': target.deviceId, authorization: `Bearer ${target.secret}`, 'x-request-id': requestId },
+        body: JSON.stringify({ operations }),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      throw new SyncNetworkError(requestId, error);
+    }
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok) throw new SyncHttpError(response.status, (body as { code?: string } | undefined)?.code, requestId);
     const parsed = responseSchema.safeParse(body);

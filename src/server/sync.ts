@@ -58,6 +58,26 @@ const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(
 const retained = ({ customer: _customer, ...operation }: Record<string, unknown>) => JSON.stringify(operation);
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && timingSafeEqual(a, b);
 
+export interface DeviceView {
+  deviceId: string;
+  branchId: string;
+  lastSequence: number;
+  paused: boolean;
+}
+
+/** Checks a device secret and returns what the counter needs to confirm it is talking to the right server as the right device. */
+export async function authenticateDevice(db: SqlRunner, deviceId: string, secret: string): Promise<DeviceView> {
+  const [device] = (await db.query<{ branch_id: string; last_sequence: number; paused_at: Date | null; secret_hash: Uint8Array; revoked_at: Date | null }>(
+    'SELECT branch_id, last_sequence, paused_at, secret_hash, revoked_at FROM device WHERE id = $1', [deviceId])).rows;
+  if (!device) throw new DeviceAuthError('unknown_device');
+  if (device.revoked_at !== null) throw new DeviceAuthError('device_revoked');
+  if (!sameBytes(device.secret_hash, sha256(secret))) throw new DeviceAuthError('wrong_secret');
+  return { deviceId, branchId: device.branch_id, lastSequence: device.last_sequence, paused: device.paused_at !== null };
+}
+
+/** SHA-256 as stored in device.secret_hash. */
+export const hashDeviceSecret = (secret: string): Buffer => sha256(secret);
+
 /**
  * Applies a counter's batch in order, each operation in its own transaction. Duplicates return their stored outcome,
  * so a lost acknowledgement is safe to resend. Stops at the first operation that pauses the queue.
@@ -68,10 +88,7 @@ export async function pushOperations(db: SyncDatabase, request: {
   const { deviceId, operations, now, logger, requestId } = request;
   let current: Operation | undefined;
   try {
-    const [device] = (await db.query<{ secret_hash: Uint8Array; revoked_at: Date | null }>('SELECT secret_hash, revoked_at FROM device WHERE id = $1', [deviceId])).rows;
-    if (!device) throw new DeviceAuthError('unknown_device');
-    if (device.revoked_at !== null) throw new DeviceAuthError('device_revoked');
-    if (!sameBytes(device.secret_hash, sha256(request.secret))) throw new DeviceAuthError('wrong_secret');
+    await authenticateDevice(db, deviceId, request.secret);
 
     const results: PushResult['results'] = [];
     for (const operation of operations) {

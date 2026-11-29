@@ -22,4 +22,7 @@ contextBridge.exposeInMainWorld('counter', {
   invoice: call('counter:invoice'),
   openWhatsApp: call('counter:openWhatsApp'),
   emailBill: call('counter:emailBill'),
+  syncStatus: call('counter:syncStatus'),
+  syncNow: call('counter:syncNow'),
+  connectSync: call('counter:connectSync'),
 });

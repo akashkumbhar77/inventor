@@ -3,10 +3,14 @@ import { join } from 'node:path';
 import { app, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { openCounterDatabase } from '../counter/database.js';
+import { createFileLog, describeError, type CounterLog } from '../counter/log.js';
+import { checkConnection, ConnectionCheckError, isAllowedServerUrl, parseConnectionCode } from '../counter/sync-connect.js';
+import { createSyncRunner } from '../counter/sync-runner.js';
 import { sendBillEmail, type EmailConfig } from '../counter/email.js';
 import type { ShopProfile } from '../counter/invoice.js';
 import { createCounterSession } from '../counter/session.js';
 import { BRANCH_CODES, isProvisioned, provisionCounter } from '../counter/provision.js';
+import { createSyncConfigStore } from './sync-config.js';
 
 const ORIGIN = 'stockroom://app/';
 const id = z.string().min(1).max(64);
@@ -58,6 +62,9 @@ const adjustmentSchema = z.object({
 
 export type CounterResponse<T> = { ok: true; value: T } | { ok: false; error: string };
 
+// Set by registerCounter before any channel is used.
+let log: CounterLog = () => {};
+
 function handle<S extends z.ZodType>(channel: string, schema: S, run: (input: z.infer<S>, event: IpcMainInvokeEvent) => unknown): void {
   ipcMain.handle(channel, async (event: IpcMainInvokeEvent, raw: unknown): Promise<CounterResponse<unknown>> => {
     const frame = event.senderFrame;
@@ -69,6 +76,8 @@ function handle<S extends z.ZodType>(channel: string, schema: S, run: (input: z.
     } catch (error) {
       // Our own validation messages are plain Errors; anything else (SQLite, filesystem) is logged, not shown.
       if (error instanceof Error && error.constructor === Error && !('code' in error)) return { ok: false, error: error.message };
+      // On a packaged laptop the console goes nowhere, so the log file is the only record.
+      log('error', 'ipc.failed', { channel, error: describeError(error) });
       console.error(`[counter] ${channel} failed`, error);
       return { ok: false, error: 'Unexpected error. Check the last bill before trying again.' };
     }
@@ -80,8 +89,23 @@ export function registerCounter(): () => void {
   // shortcut: a development-only override picks a fictional shop profile; packaged builds always use the bundled file.
   const profilePath = !app.isPackaged && process.env.STOCKROOM_SHOP_PROFILE ? process.env.STOCKROOM_SHOP_PROFILE : join(app.getAppPath(), 'config', 'shop-profile.json');
   const shop: ShopProfile = shopSchema.parse(JSON.parse(readFileSync(profilePath, 'utf8')));
-  const database = openCounterDatabase(join(app.getPath('userData'), 'counter.db'));
+  const userData = app.getPath('userData');
+  log = createFileLog(join(userData, 'logs'));
+  log('info', 'counter.started', { version: app.getVersion(), packaged: app.isPackaged, platform: process.platform });
+  const database = openCounterDatabase(join(userData, 'counter.db'));
   const session = createCounterSession(database, shop);
+  const device = () => database.prepare('SELECT id, branch_id FROM devices').get() as { id: string; branch_id: string } | undefined;
+  const syncConfig = createSyncConfigStore(userData, log);
+  const sync = createSyncRunner({
+    database, log,
+    target: () => {
+      const config = syncConfig.load();
+      const current = device();
+      // Re-checked every round: a test-mode http:// address stops syncing once the counter goes live.
+      return config && current && isAllowedServerUrl(config.url, session.testMode()) ? { url: config.url, secret: config.secret, deviceId: String(current.id) } : null;
+    },
+  });
+  sync.nudge();
   const none = z.undefined();
   // shortcut: in development the Brevo key comes from the project .env and lives on this PC; move sending to the central server before go-live.
   const envFile = join(app.getAppPath(), '.env');
@@ -97,7 +121,33 @@ export function registerCounter(): () => void {
   handle('counter:signIn', z.object({ userId: id, pin: z.string().regex(/^\d{6}$/) }).strict(), input => session.signIn(input.userId, input.pin));
   handle('counter:signOut', none, () => session.signOut());
   handle('counter:catalog', none, () => session.catalog());
-  handle('counter:completeSale', saleSchema, input => session.completeSale(input));
+  handle('counter:completeSale', saleSchema, input => {
+    const result = session.completeSale(input);
+    sync.nudge();
+    return result;
+  });
+  handle('counter:syncStatus', none, () => ({ ...sync.status(), deviceId: device()?.id ?? null, server: syncConfig.load()?.url ?? null }));
+  handle('counter:syncNow', none, async () => {
+    // Any signed-in role may retry: sync moves no business data that role could not already see.
+    if (!session.signedIn()) throw new Error('Sign in first');
+    await sync.syncNow();
+  });
+  handle('counter:connectSync', z.object({ code: z.string().min(1).max(500) }).strict(), async ({ code }) => {
+    const user = session.authorize('users.manage', 'Only the owner can connect this counter to the server');
+    const current = device();
+    if (!current) throw new Error('Counter is not provisioned');
+    const { url, secret } = parseConnectionCode(code, session.testMode());
+    try {
+      const checked = await checkConnection({ url, secret, deviceId: String(current.id) }, String(current.branch_id));
+      syncConfig.save({ url, secret });
+      log('info', 'sync.connected', { userId: user.userId, server: url, deviceId: current.id, serverLastSequence: checked.lastSequence, serverPaused: checked.paused });
+    } catch (error) {
+      log('warn', 'sync.connect_failed', { userId: user.userId, server: url, deviceId: current.id, requestId: error instanceof ConnectionCheckError ? error.requestId : null, error: describeError(error) });
+      // The check's messages are written for the owner; anything else is a plain message too.
+      throw new Error(error instanceof ConnectionCheckError ? error.message : (error as Error).message);
+    }
+    sync.nudge();
+  });
   handle('counter:addProduct', productSchema, input => session.addProduct(input));
   handle('counter:linkBarcode', z.object({ sku: id, barcode: z.string().min(1).max(32) }).strict(), input => session.linkBarcode(input));
   handle('counter:receiveStock', receiptSchema, input => session.receiveStock(input));
@@ -119,5 +169,9 @@ export function registerCounter(): () => void {
     await session.emailBill(input.saleId, input.email, message => sendBillEmail(email, { ...message, pdf }));
   });
 
-  return () => database.close();
+  return () => {
+    sync.stop();
+    log('info', 'counter.stopped', { pending: sync.status().pending });
+    database.close();
+  };
 }

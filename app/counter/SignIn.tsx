@@ -23,7 +23,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: { id: string; name: 
     pending.current = null;
     setBusy(true);
     counterApi.signIn(user.id, value)
-      .then(result => onSignedIn({ ...user, canManageStock: result.canManageStock, canSell: result.canSell, canAdjust: result.canAdjust, canSeeValue: result.canSeeValue }), (e: Error) => setError(e.message))
+      .then(result => onSignedIn({ ...user, canManageStock: result.canManageStock, canSell: result.canSell, canAdjust: result.canAdjust, canSeeValue: result.canSeeValue, canManageDevices: result.canManageDevices }), (e: Error) => setError(e.message))
       .finally(() => {
         setBusy(false);
         setPin('');

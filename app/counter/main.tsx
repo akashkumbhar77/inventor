@@ -7,6 +7,7 @@ import { Billing } from './Billing.js';
 import { Setup } from './Setup.js';
 import { SignIn } from './SignIn.js';
 import { StockScreen } from './StockScreen.js';
+import { SyncStatus } from './SyncStatus.js';
 import './counter.css';
 
 function CounterApp() {
@@ -39,6 +40,7 @@ function CounterApp() {
             <button type="button" aria-current={tab === 'stock' ? 'page' : undefined} onClick={() => setTab('stock')}>Stock</button>
           </nav>
         )}
+        {shop.provisioned && <SyncStatus signedIn={user !== null} canConnect={user?.canManageDevices === true} />}
         {user && (
           <span className="counter-user">
             {user.name}

@@ -8,6 +8,16 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 
 .counter-header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: #0f172a; color: #fff; }
 .test-badge { background: #facc15; color: #0f172a; font-weight: 600; padding: 4px 10px; border-radius: 6px; }
+.counter-header { position: relative; }
+.sync-status { display: flex; gap: 8px; align-items: center; font-size: 14px; padding: 4px 10px; border-radius: 6px; background: #1e293b; }
+.sync-status button { background: transparent; color: #fff; border: 1px solid #64748b; border-radius: 6px; padding: 4px 10px; }
+.sync-synced { background: #14532d; }
+.sync-offline, .sync-not_connected { background: #78350f; }
+.sync-paused, .sync-refused, .sync-error { background: #7f1d1d; }
+.sync-connect { position: absolute; top: 100%; right: 20px; z-index: 10; width: 420px; background: #fff; color: #0f172a; padding: 16px; border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 25%); }
+.sync-connect button { color: #0f172a; border-color: #94a3b8; }
+.sync-connect button.primary { background: #0f172a; color: #fff; }
+.sync-connect code { font-size: 13px; word-break: break-all; }
 .counter-user { margin-left: auto; display: flex; gap: 12px; align-items: center; }
 .counter-user button { background: transparent; color: #fff; border: 1px solid #64748b; border-radius: 6px; padding: 6px 12px; }
 
