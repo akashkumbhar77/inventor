@@ -102,7 +102,37 @@ export function inventory(products: readonly DemoProduct[], branch: BranchScope,
   }))).filter(row => filter === 'all' || (filter === 'low' ? row.stock <= row.reorderLevel : row.stock === 0));
 }
 
-/** Data for the four charts on the Insights screen. */
+/** Monday-first weekday index (0 = Monday … 6 = Sunday) for a local date. */
+const mondayFirst = (date: Date) => (date.getDay() + 6) % 7;
+
+/**
+ * Bills per weekday and hour over the last `days` days (local shop time), for the busy-hours heatmap.
+ * Hours span the earliest to the latest hour that had a sale, so no opening hours are assumed.
+ */
+export function busyHours(sales: readonly DemoSale[], branch: Branch, now: Date, days = 28) {
+  const from = addDays(startOfDay(now), -(days - 1));
+  const to = addDays(startOfDay(now), 1);
+  const chosen = sales.filter(sale => {
+    const at = new Date(sale.issuedAt);
+    return sale.branch === branch && at >= from && at < to;
+  });
+  if (!chosen.length) return { days, hours: [] as number[], bills: [] as number[][], busiestHour: null, quietestHour: null, busiestDay: null };
+  const hourOf = (sale: DemoSale) => new Date(sale.issuedAt).getHours();
+  const first = Math.min(...chosen.map(hourOf));
+  const hours = Array.from({ length: Math.max(...chosen.map(hourOf)) - first + 1 }, (_, index) => first + index);
+  const bills = Array.from({ length: 7 }, () => hours.map(() => 0));
+  for (const sale of chosen) bills[mondayFirst(new Date(sale.issuedAt))]![hourOf(sale) - first]! += 1;
+  // Headlines use whole hours (all days) and whole days: single squares are too few bills to act on.
+  const byHour = hours.map((hour, index) => ({ hour, bills: bills.reduce((sum, row) => sum + row[index]!, 0) }));
+  const byDay = bills.map((row, weekday) => ({ weekday, bills: row.reduce((sum, count) => sum + count, 0) }));
+  // Ties go to the earliest hour or day, so the sentences are stable.
+  const busiestHour = byHour.reduce((best, item) => (item.bills > best.bills ? item : best));
+  const quietestHour = byHour.reduce((best, item) => (item.bills < best.bills ? item : best));
+  const busiestDay = byDay.reduce((best, item) => (item.bills > best.bills ? item : best));
+  return { days, hours, bills, busiestHour, quietestHour, busiestDay };
+}
+
+/** Data for the charts on the Insights screen. */
 export function dashboard(sales: readonly DemoSale[], products: readonly DemoProduct[], branch: Branch, now: Date) {
   const thisMonth = salesSummary(sales, 'this_month', 'both', now);
   return {
@@ -111,6 +141,7 @@ export function dashboard(sales: readonly DemoSale[], products: readonly DemoPro
     categoriesThisMonth: salesByCategory(sales, 'this_month', branch, now),
     branchesThisMonth: thisMonth.byBranch,
     stockValuePaise: inventory(products, branch).reduce((sum, row) => sum + row.stockValuePaise, 0),
+    busyHours: busyHours(sales, branch, now),
   };
 }
 

@@ -63,6 +63,14 @@ const analyticsSchema = z.object({
   categoriesThisMonth: z.array(z.object({ category: z.string(), units: count, revenuePaise: count })),
   branchesThisMonth: z.array(z.object({ branch: z.string(), totalPaise: count, bills: count })),
   stockValuePaise: count,
+  busyHours: z.object({
+    days: count,
+    hours: z.array(z.number().int().min(0).max(23)).max(24),
+    bills: z.array(z.array(count)),
+    busiestHour: z.object({ hour: z.number().int().min(0).max(23), bills: count }).nullable(),
+    quietestHour: z.object({ hour: z.number().int().min(0).max(23), bills: count }).nullable(),
+    busiestDay: z.object({ weekday: z.number().int().min(0).max(6), bills: count }).nullable(),
+  }),
 });
 export type DemoAnalytics = Omit<z.infer<typeof analyticsSchema>, 'demo' | 'sample'>;
 
@@ -91,6 +99,25 @@ export async function askDemoAssistant(branch: 'branch-a' | 'branch-b', conversa
   }
   const { answer, chart } = assistantSchema.parse(await response.json());
   return { answer, chart };
+}
+
+/** Sends a recorded question for speech-to-text and returns the words heard. */
+export async function transcribeDemoQuestion(audio: Blob, locale: 'en' | 'mr'): Promise<string> {
+  const bytes = new Uint8Array(await audio.arrayBuffer());
+  let binary = '';
+  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  const mimeType = audio.type.split(';')[0] || 'audio/webm';
+  let response: Response;
+  try {
+    response = await fetch('/api/demo/transcribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ audio: btoa(binary), mimeType, locale }), signal: AbortSignal.timeout(45_000) });
+  } catch {
+    throw new Error('The speech service did not respond. Check the connection and try again.');
+  }
+  if (!response.ok) {
+    const parsed = z.object({ message: z.string().max(300) }).safeParse(await response.json().catch(() => null));
+    throw new Error(parsed.success ? parsed.data.message : 'Your question could not be heard. Try again or type it.');
+  }
+  return z.object({ text: z.string().max(4000) }).parse(await response.json()).text;
 }
 
 const totalsSchema = z.object({ totalPaise: count, bills: count, units: count, averageBillPaise: count });

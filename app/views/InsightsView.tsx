@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Sparkles } from "lucide-react";
+import { Mic, Sparkles } from "lucide-react";
 import { PageHeading, Unavailable, useBranchNames, money, type ScreenProps } from "./shared.js";
 import { useLanguage } from "../Language.js";
 import { ProductForm, emptyProduct, type ProductFormValues } from "./ProductForm.js";
-import { ColumnChart, RankedBars, compactRupees } from "./Charts.js";
+import { ColumnChart, Heatmap, RankedBars, compactRupees } from "./Charts.js";
 import { buildInsights, type DemoInsight } from "../../src/demo/insights.js";
 import { draftProductFromText } from "../../src/demo/product-draft.js";
-import { askDemoAssistant, fetchDemoAnalytics, type AssistantChartData, type DemoAnalytics } from "../../src/demo/operations-client.js";
+import { askDemoAssistant, fetchDemoAnalytics, transcribeDemoQuestion, type AssistantChartData, type DemoAnalytics } from "../../src/demo/operations-client.js";
 import type { DemoProduct } from "../../src/demo/store.js";
+import { maxSpeechSeconds } from "../../src/demo/speech.js";
 
 const sample = "Demo earbuds Pro - Rs 4,999\nWireless earbuds, white, 30 hour battery, USB-C case";
 const suggestions = [
@@ -21,6 +22,49 @@ const suggestions = [
 const rupees = (value: number) => money(Math.round(value * 100));
 const shortDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 const longDate = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+
+const canRecord = typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined";
+
+// Weekday 0 is Monday; 6 January 2020 was a Monday.
+const weekdayName = (weekday: number, locale: "en" | "mr", style: "short" | "long") => new Date(2020, 0, 6 + weekday).toLocaleDateString(locale === "mr" ? "mr-IN" : "en-IN", { weekday: style });
+const marathiNumber = (value: number) => value.toLocaleString("mr-IN");
+const twelve = (hour: number) => hour % 12 || 12;
+const marathiPart = (hour: number) => (hour < 12 ? "सकाळी" : hour < 16 ? "दुपारी" : hour < 20 ? "संध्याकाळी" : "रात्री");
+/** "10 am" / "सकाळी १०". */
+const clock = (hour: number, locale: "en" | "mr") => locale === "mr" ? `${marathiPart(hour)} ${marathiNumber(twelve(hour))}` : `${twelve(hour)} ${hour % 24 < 12 ? "am" : "pm"}`;
+/** "6–7 pm", "11 am–12 pm"; in Marathi "संध्याकाळी ६–७". */
+function hourSlot(hour: number, locale: "en" | "mr"): string {
+  if (locale === "mr") return `${marathiPart(hour)} ${marathiNumber(twelve(hour))}–${marathiNumber(twelve(hour + 1))}`;
+  const sameHalf = (hour < 12) === ((hour + 1) % 24 < 12);
+  return sameHalf ? `${twelve(hour)}–${clock(hour + 1, locale)}` : `${clock(hour, locale)}–${clock(hour + 1, locale)}`;
+}
+
+function BusyHours({ data, branchName }: { data: DemoAnalytics["busyHours"]; branchName: string }) {
+  const { t, locale } = useLanguage();
+  const weeks = Math.round(data.days / 7);
+  if (!data.busiestHour || !data.quietestHour || !data.busiestDay) return <div className="empty">{t("No sales yet to show busy hours.", "गर्दीच्या वेळा दाखवण्यासाठी अजून विक्री नाही.")}</div>;
+  const slot = (item: { weekday: number; hour: number }) => `${weekdayName(item.weekday, locale, "long")}, ${hourSlot(item.hour, locale)}`;
+  const billsText = (bills: number) => t(`${bills} bill${bills === 1 ? "" : "s"} in the last ${weeks} weeks`, `मागील ${marathiNumber(weeks)} आठवड्यांत ${marathiNumber(bills)} बिले`);
+  const first = data.hours[0] ?? 0;
+  const closing = (data.hours[data.hours.length - 1] ?? 0) + 1;
+  return (
+    <>
+      <ul className="heatmap-headline">
+        <li><strong>{t("Busiest time:", "सर्वाधिक गर्दीची वेळ:")}</strong> {hourSlot(data.busiestHour.hour, locale)} ({billsText(data.busiestHour.bills)}). {t("Keep extra help at the counter then.", "त्या वेळी काउंटरवर जास्त मदत ठेवा.")}</li>
+        <li><strong>{t("Busiest day:", "सर्वाधिक गर्दीचा वार:")}</strong> {weekdayName(data.busiestDay.weekday, locale, "long")} ({billsText(data.busiestDay.bills)}).</li>
+        <li><strong>{t("Quietest time:", "सर्वात कमी गर्दीची वेळ:")}</strong> {hourSlot(data.quietestHour.hour, locale)} ({billsText(data.quietestHour.bills)}). {t("A good time to receive stock or count items.", "माल स्वीकारण्यासाठी किंवा मोजणीसाठी चांगली वेळ.")}</li>
+      </ul>
+      <Heatmap
+        title={t(`Bills per weekday and hour at ${branchName}, last ${weeks} weeks`, `${branchName} येथे वार आणि तासानुसार बिले, मागील ${marathiNumber(weeks)} आठवडे`)}
+        rows={Array.from({ length: 7 }, (_, weekday) => weekdayName(weekday, locale, "short"))}
+        columns={data.hours.map(hour => locale === "mr" ? marathiNumber(hour % 12 || 12) : String(hour % 12 || 12))}
+        values={data.bills}
+        describe={(row, column) => `${slot({ weekday: row, hour: data.hours[column] ?? first })}: ${billsText(data.bills[row]?.[column] ?? 0)}`}
+        columnsCaption={t(`Hour of the day, ${clock(first, "en")} to ${clock(closing, "en")}`, `दिवसातील तास, ${clock(first, "mr")} ते ${clock(closing, "mr")}`)}
+      />
+    </>
+  );
+}
 
 interface Turn {
   role: "user" | "assistant";
@@ -46,6 +90,12 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
   const [text, setText] = useState("");
   const [draft, setDraft] = useState<{ values: ProductFormValues; missing: (keyof ProductFormValues)[]; key: number } | null>(null);
   const latest = useRef<HTMLDivElement>(null);
+  const [voice, setVoice] = useState<"idle" | "recording" | "hearing">("idle");
+  const recording = useRef<MediaRecorder | null>(null);
+  const askLatest = useRef<(text: string) => Promise<void>>(async () => {});
+
+  // Never leave the microphone open after leaving the screen or switching branch; the recording is discarded.
+  useEffect(() => () => { const recorder = recording.current; recording.current = null; recorder?.stop(); }, [branch]);
 
   useEffect(() => {
     if (!ready) return;
@@ -74,6 +124,43 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
     } finally {
       setAsking(false);
     }
+  }
+
+  askLatest.current = ask;
+
+  async function toggleRecording() {
+    if (recording.current) { recording.current.stop(); return; }
+    setChatError("");
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+      const name = error instanceof DOMException ? error.name : "";
+      setChatError(name === "NotAllowedError" ? t("Microphone permission was refused. Allow the microphone and try again.", "मायक्रोफोन वापरण्याची परवानगी नाकारली. परवानगी द्या आणि पुन्हा प्रयत्न करा.")
+        : name === "NotFoundError" ? t("No microphone was found.", "मायक्रोफोन सापडला नाही.")
+        : t("The microphone could not be started. Type the question instead.", "मायक्रोफोन सुरू झाला नाही. प्रश्न टाइप करा."));
+      return;
+    }
+    const recorder = new MediaRecorder(stream);
+    const chunks: Blob[] = [];
+    const limit = window.setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, maxSpeechSeconds * 1000);
+    recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+    recorder.onstop = () => {
+      window.clearTimeout(limit);
+      stream.getTracks().forEach(track => track.stop());
+      const cancelled = recording.current !== recorder;
+      recording.current = null;
+      setVoice("idle");
+      if (cancelled || !chunks.length) return;
+      setVoice("hearing");
+      transcribeDemoQuestion(new Blob(chunks, { type: recorder.mimeType }), locale)
+        .then(heard => heard ? askLatest.current(heard) : setChatError(t("Nothing was heard. Tap Speak and try again.", "काहीही ऐकू आले नाही. बोला वर टॅप करून पुन्हा प्रयत्न करा.")))
+        .catch((error: unknown) => setChatError(error instanceof Error ? error.message : t("Your question could not be heard. Type it instead.", "प्रश्न ऐकू आला नाही. तो टाइप करा.")))
+        .finally(() => setVoice("idle"));
+    };
+    recording.current = recorder;
+    recorder.start();
+    setVoice("recording");
   }
 
   function submit(event: FormEvent) {
@@ -107,7 +194,7 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
           <h2 id="assistant-heading">{t("Ask about your shop", "दुकानाबद्दल विचारा")}</h2>
           {turns.length > 0 && <button className="text-button" disabled={asking} onClick={() => { setTurns([]); setChatError(""); }}>{t("New conversation", "नवीन संभाषण")}</button>}
         </div>
-        <p className="ai-badge"><Sparkles size={15} aria-hidden="true" /> {t("Answers come from Claude AI (Anthropic) using read-only lookups of the fictional demo data. It cannot change anything. Check important figures.", "Claude AI (Anthropic) काल्पनिक प्रात्यक्षिक माहिती केवळ वाचून उत्तरे देते; त्याला माहिती बदलता येत नाही. महत्त्वाची आकडेवारी तपासा. उत्तरे इंग्रजीत असू शकतात.")}</p>
+        <p className="ai-badge"><Sparkles size={15} aria-hidden="true" /> {t("Answers come from Claude AI (Anthropic) using read-only lookups of the fictional demo data. It cannot change anything. Check important figures. Spoken questions are recorded and sent to Sarvam AI to turn them into text.", "Claude AI (Anthropic) काल्पनिक प्रात्यक्षिक माहिती केवळ वाचून उत्तरे देते; त्याला माहिती बदलता येत नाही. महत्त्वाची आकडेवारी तपासा. बोलून विचारलेले प्रश्न रेकॉर्ड करून मजकुरात बदलण्यासाठी Sarvam AI कडे पाठवले जातात.")}</p>
         <div className="chat-log" aria-live="polite">
           {turns.length === 0 && (
             <div className="chat-suggestions">
@@ -129,6 +216,7 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
         <form className="chat-form" onSubmit={submit}>
           <label className="sr-only" htmlFor="assistant-question">{t("Question for the assistant", "सहाय्यकाला प्रश्न")}</label>
           <input id="assistant-question" value={question} onChange={event => setQuestion(event.target.value)} maxLength={2000} placeholder={t("Ask about sales, best sellers or stock…", "विक्री, सर्वाधिक विक्री होणारी उत्पादने किंवा साठ्याबद्दल विचारा…")} disabled={asking} />
+          {canRecord && <button type="button" className={voice === "recording" ? "button accent" : "button"} onClick={() => void toggleRecording()} disabled={asking || voice === "hearing"} aria-pressed={voice === "recording"} aria-label={voice === "recording" ? t("Stop and ask", "थांबा आणि विचारा") : t("Ask by voice", "बोलून विचारा")}><Mic size={18} aria-hidden="true" /> {voice === "recording" ? t("Listening… tap to ask", "ऐकत आहे… विचारण्यासाठी टॅप करा") : voice === "hearing" ? t("Understanding…", "समजून घेत आहे…") : t("Speak", "बोला")}</button>}
           <button className="button primary" disabled={asking || !question.trim()}>{asking ? t("Asking…", "विचारत आहे…") : t("Ask", "विचारा")}</button>
         </form>
       </section>
@@ -137,6 +225,10 @@ export function InsightsView({ branch, catalog, records, run, busy, ready, onNav
         <div className="section-heading"><h2 id="charts-heading">{t(`Sales at ${branchNames[branch]}`, `${branchNames[branch]} येथील विक्री`)}</h2></div>
         {!analytics ? <div className="empty">{t("Loading charts…", "आलेख उघडत आहेत…")}</div> : (
           <div className="chart-grid">
+            <div className="chart-card wide">
+              <h3>{t("When customers come", "ग्राहक कधी येतात")}</h3>
+              <BusyHours data={analytics.busyHours} branchName={branchNames[branch]} />
+            </div>
             <div className="chart-card wide">
               <h3>{t("Daily sales, last 30 days", "मागील ३० दिवसांची दैनिक विक्री")}</h3>
               <ColumnChart title={t(`Daily sales at ${branchNames[branch]}, last 30 days`, `${branchNames[branch]} येथील मागील ३० दिवसांची दैनिक विक्री`)} points={analytics.daily.map(day => ({ label: shortDate(day.date), detail: `${longDate(day.date)} · ${day.bills} ${t("bills", "बिले")}`, value: day.totalPaise / 100 }))} format={rupees} labelEvery={5} />

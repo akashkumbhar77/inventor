@@ -245,3 +245,56 @@ export function StackedColumnChart({ title, points, series, format, axis = compa
     </figure>
   );
 }
+
+// One hue, light to dark (the app's indigo); the lightest step means "few", empty cells stay blank.
+const heatSteps = ["#e0e7ff", "#a5b4fc", "#818cf8", "#6366f1", "#4338ca"];
+
+/** Rows × columns of counts as a shaded table, e.g. bills per weekday and hour. */
+export function Heatmap({ title, rows, columns, values, describe, columnsCaption }: {
+  title: string;
+  rows: string[];
+  columns: string[];
+  values: number[][];
+  /** Full sentence for one cell's tooltip and screen-reader text. */
+  describe: (row: number, column: number) => string;
+  columnsCaption: string;
+}) {
+  const { t } = useLanguage();
+  const [hover, setHover] = useState<{ row: number; column: number } | null>(null);
+  const [showNumbers, setShowNumbers] = useState(false);
+  const max = Math.max(1, ...values.flat());
+  const step = (value: number) => (value === 0 ? -1 : Math.min(heatSteps.length - 1, Math.floor((value / max) * heatSteps.length - 1e-9)));
+  return (
+    <figure className="chart heatmap">
+      <div className="heatmap-scroll">
+        <table onMouseLeave={() => setHover(null)}>
+          <caption className="sr-only">{title}</caption>
+          <thead><tr><td />{columns.map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
+          <tbody>
+            {rows.map((row, rowIndex) => (
+              <tr key={row}>
+                <th scope="row">{row}</th>
+                {columns.map((column, columnIndex) => {
+                  const value = values[rowIndex]?.[columnIndex] ?? 0;
+                  const shade = step(value);
+                  return (
+                    <td key={column} className={`heat-cell${shade >= 3 ? " dark" : ""}${hover?.row === rowIndex && hover.column === columnIndex ? " active" : ""}`} style={shade >= 0 ? { background: heatSteps[shade] } : undefined}
+                      onMouseEnter={() => setHover({ row: rowIndex, column: columnIndex })} onClick={() => setHover({ row: rowIndex, column: columnIndex })}>
+                      <span className={showNumbers ? "" : "sr-only"}>{value}</span>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="heatmap-tip" aria-live="polite">{hover ? describe(hover.row, hover.column) : t("Point at or tap a square to see its number.", "आकडा पाहण्यासाठी चौकोनावर बोट ठेवा किंवा टॅप करा.")}</p>
+      <div className="heatmap-foot">
+        <span>{columnsCaption}</span>
+        <span className="heat-legend" aria-hidden="true">{t("Fewer", "कमी")} {heatSteps.map(color => <i key={color} style={{ background: color }} />)} {t("More bills", "जास्त बिले")}</span>
+        <button type="button" className="text-button" aria-pressed={showNumbers} onClick={() => setShowNumbers(!showNumbers)}>{showNumbers ? t("Hide numbers", "आकडे लपवा") : t("Show numbers", "आकडे दाखवा")}</button>
+      </div>
+    </figure>
+  );
+}

@@ -4,7 +4,12 @@ import { _electron as electron, type ElectronApplication } from 'playwright';
 import { createServer, type ViteDevServer } from 'vite';
 import { createDemoServer } from './server.js';
 
-const api = await createDemoServer({ assistantProvider: null });
+// Voice path stand-ins: Sarvam returns a fixed Marathi question; Claude answers in Marathi.
+const heard: { bytes: number; mimeType: string; locale: string }[] = [];
+const api = await createDemoServer({
+  assistantProvider: { name: 'Anthropic', model: 'claude-opus-5-5', client: { messages: { create: async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'आज दोन्ही शाखांमध्ये विक्री झाली.' }] }) } } } as never,
+  transcriber: async (audio, mimeType, locale) => { heard.push({ bytes: audio.length, mimeType, locale }); return 'आज किती विक्री झाली?'; },
+});
 let vite: ViteDevServer | undefined;
 let desktop: ElectronApplication | undefined;
 try {
@@ -30,7 +35,7 @@ try {
   const address = vite.httpServer?.address();
   if (!address || typeof address === 'string') throw new Error('Demo test server did not start');
 
-  desktop = await electron.launch({ args: ['.'] });
+  desktop = await electron.launch({ args: ['.', '--use-fake-device-for-media-stream'] });
   await desktop.firstWindow();
   const opened = desktop.waitForEvent('window');
   await desktop.evaluate(({ BrowserWindow }, url) => {
@@ -202,6 +207,19 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Switch to Branch B' }).isDisabled(), false);
   assert.equal(await page.getByRole('button', { name: 'Remove one USB-C cable' }).isDisabled(), false);
   assert.equal(await stock(), 4);
+  // Voice question in Electron: the app's own permission handler must grant the microphone,
+  // the recording must reach the transcriber, and the heard question must be answered.
+  await page.locator('.navigation').getByRole('button', { name: 'Insights' }).click();
+  await page.getByRole('button', { name: 'Ask by voice' }).click();
+  await page.getByRole('button', { name: 'Stop and ask' }).waitFor();
+  await page.waitForTimeout(1500);
+  await page.getByRole('button', { name: 'Stop and ask' }).click();
+  await page.locator('.chat-turn.user').getByText('आज किती विक्री झाली?').waitFor();
+  await page.locator('.chat-turn.assistant').getByText('आज दोन्ही शाखांमध्ये विक्री झाली.').waitFor();
+  assert.equal(heard.length, 1);
+  assert.equal(heard[0]!.mimeType, 'audio/webm');
+  assert.equal(heard[0]!.locale, 'en');
+  assert.ok(heard[0]!.bytes > 1000, `Expected a real recording, received ${heard[0]!.bytes} bytes`);
   process.stdout.write('Isolated demo UI smoke test passed\n');
 } finally {
   await desktop?.close();

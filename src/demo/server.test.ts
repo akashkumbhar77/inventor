@@ -152,6 +152,34 @@ describe('demo assistant endpoint', () => {
   });
 });
 
+describe('demo transcribe endpoint', () => {
+  it('validates the recording, decodes it for the transcriber and reports a missing key', async () => {
+    await application?.close();
+    const received: [number[], string, string][] = [];
+    application = await createDemoServer({ assistantProvider: null, transcriber: async (audio, mimeType, locale) => { received.push([[...audio], mimeType, locale]); return 'आज किती विक्री झाली?'; } });
+    await application.listen(0, '127.0.0.1');
+    baseUrl = await application.getUrl();
+    const post = (body: unknown) => fetch(`${baseUrl}/api/demo/transcribe`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const ok = await post({ audio: Buffer.from([1, 2, 3]).toString('base64'), mimeType: 'audio/webm', locale: 'mr' });
+    expect(await ok.json()).toEqual({ demo: true, text: 'आज किती विक्री झाली?' });
+    expect(received).toEqual([[[1, 2, 3], 'audio/webm', 'mr']]);
+    // Safari and iPhone record MP4/AAC.
+    expect((await post({ audio: 'AAAA', mimeType: 'audio/mp4', locale: 'mr' })).status).toBe(200);
+    expect((await post({ audio: 'not base64!', mimeType: 'audio/webm', locale: 'mr' })).status).toBe(400);
+    expect((await post({ audio: 'AAAA', mimeType: 'video/mp4', locale: 'mr' })).status).toBe(400);
+    // Larger than the default 100 KB JSON limit, as a real 20-second recording is.
+    expect((await post({ audio: Buffer.alloc(200_000).toString('base64'), mimeType: 'audio/webm', locale: 'en' })).status).toBe(200);
+
+    await application.close();
+    application = await createDemoServer({ assistantProvider: null, transcriber: null });
+    await application.listen(0, '127.0.0.1');
+    baseUrl = await application.getUrl();
+    const off = await post({ audio: 'AAAA', mimeType: 'audio/webm', locale: 'mr' });
+    expect(off.status).toBe(503);
+    expect(await off.json()).toMatchObject({ code: 'SPEECH_UNAVAILABLE' });
+  });
+});
+
 describe('barcode linking endpoint', () => {
   it('links a new code to a product and rejects a code in use', async () => {
     const generation = await currentGeneration();
