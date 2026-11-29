@@ -152,6 +152,48 @@ describe('demo assistant endpoint', () => {
   });
 });
 
+describe('demo voice endpoints', () => {
+  it('validates recordings and answers, passes them to Sarvam and reports a missing key', async () => {
+    await application?.close();
+    const received: [number[], string][] = [];
+    const spoken: string[] = [];
+    application = await createDemoServer({ assistantProvider: null, speech: {
+      transcribe: async (audio, mimeType) => { received.push([[...audio], mimeType]); return 'आज किती विक्री झाली?'; },
+      speak: async text => { spoken.push(text); return new Uint8Array([73, 68, 51]); },
+    } });
+    await application.listen(0, '127.0.0.1');
+    baseUrl = await application.getUrl();
+    const post = (path: string, body: unknown) => fetch(`${baseUrl}/api/demo/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const ok = await post('transcribe', { audio: Buffer.from([1, 2, 3]).toString('base64'), mimeType: 'audio/webm' });
+    expect(await ok.json()).toEqual({ demo: true, text: 'आज किती विक्री झाली?' });
+    expect(received).toEqual([[[1, 2, 3], 'audio/webm']]);
+    // Safari and iPhone record MP4/AAC.
+    expect((await post('transcribe', { audio: 'AAAA', mimeType: 'audio/mp4' })).status).toBe(200);
+    expect((await post('transcribe', { audio: 'not base64!', mimeType: 'audio/webm' })).status).toBe(400);
+    expect((await post('transcribe', { audio: 'AAAA', mimeType: 'video/mp4' })).status).toBe(400);
+    // The language is detected by Sarvam, so the client no longer sends one.
+    expect((await post('transcribe', { audio: 'AAAA', mimeType: 'audio/webm', locale: 'mr' })).status).toBe(400);
+    // Larger than the default 100 KB JSON limit, as a real 20-second recording is.
+    expect((await post('transcribe', { audio: Buffer.alloc(200_000).toString('base64'), mimeType: 'audio/webm' })).status).toBe(200);
+
+    const said = await post('speak', { text: 'आज विक्री झाली.' });
+    expect(await said.json()).toEqual({ demo: true, audio: Buffer.from('ID3').toString('base64'), mimeType: 'audio/mpeg' });
+    expect(spoken).toEqual(['आज विक्री झाली.']);
+    expect((await post('speak', { text: '   ' })).status).toBe(400);
+    expect((await post('speak', { text: 'x'.repeat(2501) })).status).toBe(400);
+
+    await application.close();
+    application = await createDemoServer({ assistantProvider: null, speech: null });
+    await application.listen(0, '127.0.0.1');
+    baseUrl = await application.getUrl();
+    for (const [path, body] of [['transcribe', { audio: 'AAAA', mimeType: 'audio/webm' }], ['speak', { text: 'Hello' }]] as const) {
+      const off = await post(path, body);
+      expect(off.status).toBe(503);
+      expect(await off.json()).toMatchObject({ code: 'SPEECH_UNAVAILABLE' });
+    }
+  });
+});
+
 describe('barcode linking endpoint', () => {
   it('links a new code to a product and rejects a code in use', async () => {
     const generation = await currentGeneration();

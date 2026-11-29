@@ -1,5 +1,6 @@
 import { resolveProvider } from './assistant.js';
 import { createDemoServer } from './server.js';
+import { resolveSpeech } from './speech.js';
 
 try {
   const application = await createDemoServer();
@@ -9,6 +10,9 @@ try {
   process.stdout.write(provider
     ? `AI assistant: on (Claude via ${provider.name}; questions and the fictional demo figures it looks up are sent there).\n`
     : 'AI assistant: off. Put OPENROUTER_API_KEY=... or ANTHROPIC_API_KEY=... in a .env file in the project folder and restart to enable it.\n');
+  process.stdout.write(resolveSpeech()
+    ? 'Voice: on (spoken questions and answers read aloud go through Sarvam AI).\n'
+    : 'Voice: off. Put SARVAM_API_KEY=... in the .env file and restart to enable it.\n');
 } catch {
   process.stderr.write('Could not start the local demo API. Check whether port 4311 is available.\n');
   process.exitCode = 1;

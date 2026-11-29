@@ -7,6 +7,7 @@ import { dashboard, overviewPeriods, ownerOverview } from './analytics.js';
 import { AssistantUnavailableError, createAssistant, resolveProvider, type AssistantProvider } from './assistant.js';
 import { sampleCatalog } from './catalog.js';
 import { generateSampleHistory } from './history.js';
+import { maxSpokenCharacters, resolveSpeech, SpeechUnavailableError, type Speech } from './speech.js';
 import { DemoGenerationError, DemoStore, DemoStoreError } from './store.js';
 import { lineDiscountSchema } from './client.js';
 
@@ -26,6 +27,9 @@ const assistantSchema = z.object({
   conversation: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().trim().min(1).max(2000) }).strict()).min(1).max(20),
 }).strict().refine(body => body.conversation[body.conversation.length - 1]?.role === 'user' && body.conversation[0]?.role === 'user');
 const branch = z.enum(['branch-a', 'branch-b']);
+// About 25 seconds of Opus audio is well under 300 KB; base64 adds a third.
+const transcribeSchema = z.object({ audio: z.string().min(1).max(600_000).regex(/^[A-Za-z0-9+/]+=*$/), mimeType: z.enum(['audio/webm', 'audio/ogg', 'audio/wav', 'audio/mp4']) }).strict();
+const speakSchema = z.object({ text: z.string().trim().min(1).max(maxSpokenCharacters) }).strict();
 const operation = { generation: z.string().uuid(), operationId: z.string().trim().min(1).max(128) };
 const quantity = z.number().int().positive().max(10_000);
 const productSchema = z.object({ ...operation, sku: z.string().trim().min(3).max(40), name: z.string().trim().min(1).max(80), detail: z.string().max(80).optional(), barcode: z.string().max(32).optional(), category: z.string().trim().min(1).max(40), pricePaise: z.number().int().positive().max(100_000_000), reorder: z.number().int().nonnegative().max(10_000) }).strict();
@@ -36,9 +40,11 @@ const transferSchema = z.object({ ...operation, from: branch, sku: z.string().tr
 const transferSyncSchema = z.object({ generation: z.string().uuid(), operationId: z.string().max(128).optional(), transferNo: z.string().trim().min(1).max(40) }).strict();
 const transferReceiveSchema = z.object({ ...operation, branch, transferNo: z.string().trim().min(1).max(40), acceptedQuantity: z.number().int().nonnegative().max(10_000) }).strict();
 
-export async function createDemoServer(options: { assistantProvider?: AssistantProvider | null; now?: () => Date } = {}): Promise<INestApplication> {
+export async function createDemoServer(options: { assistantProvider?: AssistantProvider | null; speech?: Speech | null; now?: () => Date } = {}): Promise<INestApplication> {
   const now = options.now ?? (() => new Date());
   const store = new DemoStore(sampleCatalog, generateSampleHistory(sampleCatalog, now()));
+  const speech = options.speech === undefined ? resolveSpeech() : options.speech;
+  const speechOff = () => new HttpException({ code: 'SPEECH_UNAVAILABLE', message: 'Voice is not set up: add SARVAM_API_KEY to the .env file and restart the demo.' }, 503);
   const ask = createAssistant(store, options.assistantProvider === undefined ? resolveProvider() : options.assistantProvider);
 
   /** Validates a demo operation, applies it and returns the result with the updated catalog. */
@@ -103,6 +109,34 @@ export async function createDemoServer(options: { assistantProvider?: AssistantP
       }
     }
 
+    @Post('transcribe')
+    @HttpCode(200)
+    async transcribeQuestion(@Body() payload: unknown) {
+      const parsed = transcribeSchema.safeParse(payload);
+      if (!parsed.success) throw new BadRequestException({ code: 'DEMO_INVALID', message: 'Record a question of up to 25 seconds.' });
+      if (!speech) throw speechOff();
+      try {
+        return { demo: true, text: await speech.transcribe(Buffer.from(parsed.data.audio, 'base64'), parsed.data.mimeType) };
+      } catch (error) {
+        if (error instanceof SpeechUnavailableError) throw new HttpException({ code: 'SPEECH_UNAVAILABLE', message: error.message }, error.status);
+        throw error;
+      }
+    }
+
+    @Post('speak')
+    @HttpCode(200)
+    async speakAnswer(@Body() payload: unknown) {
+      const parsed = speakSchema.safeParse(payload);
+      if (!parsed.success) throw new BadRequestException({ code: 'DEMO_INVALID', message: 'Only answers of up to 2,500 characters can be read aloud.' });
+      if (!speech) throw speechOff();
+      try {
+        return { demo: true, audio: Buffer.from(await speech.speak(parsed.data.text)).toString('base64'), mimeType: 'audio/mpeg' };
+      } catch (error) {
+        if (error instanceof SpeechUnavailableError) throw new HttpException({ code: 'SPEECH_UNAVAILABLE', message: error.message }, error.status);
+        throw error;
+      }
+    }
+
     @Get('records')
     records() {
       return { demo: true, generation: store.generation(), ...store.records() };
@@ -161,7 +195,9 @@ export async function createDemoServer(options: { assistantProvider?: AssistantP
   @Module({ controllers: [DemoController] })
   class DemoModule {}
 
-  const application = await NestFactory.create(DemoModule, { logger: false });
+  // NestExpressApplication's own type needs @types/express, which is not installed; this is its useBodyParser signature.
+  const application = await NestFactory.create<INestApplication & { useBodyParser(type: 'json', options: { limit: string }): void }>(DemoModule, { logger: false });
+  application.useBodyParser('json', { limit: '700kb' });
   application.use((request: IncomingMessage, response: ServerResponse, next: () => void) => {
     response.setHeader('Cache-Control', 'no-store');
     if (request.method !== 'GET' && request.headers.origin && request.headers.origin !== demoOrigin) {
