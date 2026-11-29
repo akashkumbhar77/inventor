@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "desktop-dist"
+  },
+  "include": ["src/desktop/main.ts", "src/desktop/asset-path.ts", "src/desktop/counter-ipc.ts", "src/desktop/preload.cts"]
+}

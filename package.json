@@ -1,0 +1,58 @@
+{
+  "name": "stockroom-offline-spike",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "desktop-dist/desktop/main.js",
+  "scripts": {
+    "dev": "vite app --host 127.0.0.1",
+    "demo:api": "tsx --use-system-ca --env-file-if-exists=.env src/demo/start.ts",
+    "demo:web": "vite app --config vite.demo.config.ts --mode demo",
+    "demo": "concurrently --kill-others-on-fail npm:demo:api npm:demo:web",
+    "build": "vite build app --base ./",
+    "build:desktop": "tsc -p tsconfig.desktop.json",
+    "desktop": "npm run build && npm run build:desktop && electron .",
+    "counter:dev": "npm run build && npm run build:desktop && tsx src/counter/dev-seed.ts .counter-dev && STOCKROOM_PROFILE_DIR=.counter-dev electron . --counter",
+    "test:desktop": "npm run build && npm run build:desktop && node src/desktop/smoke.ts",
+    "test:counter": "npm run build && npm run build:desktop && tsx src/desktop/counter-smoke.ts",
+    "test:demo-ui": "npm run build && npm run build:desktop && tsx src/demo/ui-smoke.ts",
+    "test:demo-walkthrough": "npm run build && npm run build:desktop && tsx src/demo/ui-walkthrough.ts",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "lint": "eslint app --ext .tsx",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@typescript-eslint/parser": "^8.73.0",
+    "@vitest/coverage-v8": "^5.1.1",
+    "concurrently": "^10.0.7",
+    "electron": "^45.4.1",
+    "eslint": "^10.15.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "playwright": "^1.65.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.8.0",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.1"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.13.0",
+    "@fontsource/inter": "^5.3.0",
+    "@fontsource/manrope": "^5.3.0",
+    "@nestjs/common": "^12.6.0",
+    "@nestjs/core": "^12.6.0",
+    "@nestjs/platform-express": "^12.6.0",
+    "lucide-react": "^1.77.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.6.7"
+  }
+}

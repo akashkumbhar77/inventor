@@ -1,0 +1,4 @@
+sku,name,variant,category,cost_paise,selling_price_paise,branch_a_stock,branch_b_stock,reorder_level,serial_tracked
+DEMO-CABLE-01,USB-C cable,1 metre black,Accessories,75000,129900,10,3,4,false
+DEMO-AUDIO-01,Wireless headphones,Black,Audio,2200000,2999000,5,4,2,false
+DEMO-PHONE-01,Demo smartphone,128 GB graphite,Smartphones,4000000,4999000,2,1,1,true

@@ -1,0 +1,1 @@
+../../.github/agents/build-error-resolver.md

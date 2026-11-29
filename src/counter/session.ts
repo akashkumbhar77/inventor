@@ -1,0 +1,100 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { isEmail, type BillEmail } from './email.js';
+import type { Actor } from '../domain/permissions.js';
+import { listSignInUsers, signIn } from './auth.js';
+import { getInvoice, listCatalog, listRecentBills, whatsappMessage, whatsappUrl, type ShopProfile } from './invoice.js';
+import { completeSale, type SaleRequest, type SaleResult } from './sale.js';
+import { findPhone } from './serials.js';
+import { addProduct, adjustStock, editProduct, linkBarcode, receiveStock, stockValue, type NewProduct, type ProductEdit, type StockAdjustment, type StockReceipt } from './stock.js';
+import { can } from '../domain/permissions.js';
+
+/**
+ * Main-process counter session. The signed-in user and the branch are held here and never accepted from the UI.
+ * Grants are read at sign-in; sync must clear the session when it deactivates or changes the signed-in user.
+ * Not yet exposed over IPC; that lands with the sign-in screen.
+ */
+export function createCounterSession(database: DatabaseSync, shop: ShopProfile, clock: () => number = Date.now) {
+  let actor: Actor | null = null;
+  let signingIn = false;
+  const requireActor = (): Actor => {
+    if (!actor) throw new Error('Sign in first');
+    return actor;
+  };
+  return {
+    users: () => listSignInUsers(database),
+    /** True until go-live: bills are marked as test bills. */
+    testMode: () => Number(database.prepare('SELECT test_mode FROM devices').get()?.test_mode ?? 1) === 1,
+    async signIn(userId: string, pin: string): Promise<{ userId: string; canManageStock: boolean; canSell: boolean; canAdjust: boolean; canSeeValue: boolean }> {
+      if (signingIn) throw new Error('Sign-in already in progress');
+      signingIn = true;
+      actor = null;
+      try {
+        actor = await signIn(database, userId, pin, clock());
+        const branchId = String(database.prepare('SELECT branch_id FROM devices').get()?.branch_id);
+        // Lets the screen show the Stock tab; every stock call is still checked again in the main process.
+        const allowed = (action: Parameters<typeof can>[1]) => can(actor!, action, branchId, clock());
+        return {
+          userId: actor.userId, canManageStock: allowed('product.edit') && allowed('stock.receive'),
+          canSell: allowed('sale.create'), canAdjust: allowed('stock.adjust'), canSeeValue: allowed('stock.value'),
+        };
+      } finally {
+        signingIn = false;
+      }
+    },
+    signOut(): void {
+      actor = null;
+    },
+    catalog() {
+      requireActor();
+      return listCatalog(database);
+    },
+    recentBills() {
+      requireActor();
+      return listRecentBills(database);
+    },
+    invoice(saleId: string) {
+      requireActor();
+      return getInvoice(database, saleId);
+    },
+    /** Builds the click-to-chat link from the stored bill. Uses the given mobile, else the consented one on the bill. */
+    whatsappLink(saleId: string, mobile?: string): string {
+      requireActor();
+      const invoice = getInvoice(database, saleId);
+      const to = mobile ?? invoice.customerMobile;
+      if (!to) throw new Error('Enter the customer\'s mobile number');
+      return whatsappUrl(to, whatsappMessage(invoice, shop));
+    },
+    /** Emails the stored bill. The address is passed to `send` and never saved; the audit records only that it was sent. */
+    async emailBill(saleId: string, to: string, send: (email: BillEmail) => Promise<void>): Promise<void> {
+      const user = requireActor();
+      if (!isEmail(to)) throw new Error('Enter a valid email address');
+      const invoice = getInvoice(database, saleId);
+      const title = `${invoice.testBill ? 'Bill' : 'Tax Invoice'} ${invoice.invoiceNumber}`;
+      await send({
+        to,
+        subject: `${invoice.testBill ? 'TEST BILL – NOT VALID – ' : ''}${shop.name} ${title}`,
+        text: whatsappMessage(invoice, shop).replace(/^\*(.*)\*$/gm, '$1'),
+        fileName: `${title.replace(/[^\w-]+/g, '-')}.pdf`,
+      });
+      database.prepare("INSERT INTO audit_events (id, user_id, action, entity_id, created_at) VALUES (?, ?, 'bill.emailed', ?, ?)")
+        .run(randomUUID(), user.userId, saleId, new Date(clock()).toISOString());
+    },
+    addProduct: (product: NewProduct) => addProduct(database, requireActor(), product, clock()),
+    linkBarcode: (link: { sku: string; barcode: string }) => linkBarcode(database, requireActor(), link, clock()),
+    receiveStock: (receipt: StockReceipt) => receiveStock(database, requireActor(), receipt, clock()),
+    editProduct: (edit: ProductEdit) => editProduct(database, requireActor(), edit, clock()),
+    adjustStock: (adjustment: StockAdjustment) => adjustStock(database, requireActor(), adjustment, clock()),
+    stockValue: () => stockValue(database, requireActor(), clock()),
+    findPhone(code: string) {
+      requireActor();
+      return findPhone(database, code);
+    },
+    completeSale(request: Omit<SaleRequest, 'branchId'>): SaleResult {
+      requireActor();
+      const device = database.prepare('SELECT branch_id FROM devices').get();
+      if (!device) throw new Error('Counter is not provisioned');
+      return completeSale(database, requireActor(), { ...request, branchId: String(device.branch_id) }, clock());
+    },
+  };
+}

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f6f7f5">
+  <title>Stockroom | Your shop, in sync</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#overview" aria-label="Stockroom home"><span class="brand-mark"><i data-lucide="boxes"></i></span><span>stockroom<span class="brand-dot">.</span><small>RETAIL OPERATING SYSTEM</small></span></a>
+      <div class="workspace-label">WORKSPACE</div>
+      <nav class="nav" aria-label="Main navigation">
+        <button class="nav-link active" data-view="overview"><i data-lucide="layout-dashboard"></i><span>Overview</span></button>
+        <button class="nav-link" data-view="inventory"><i data-lucide="package-2"></i><span>Inventory</span></button>
+        <button class="nav-link" data-view="billing"><i data-lucide="receipt-text"></i><span>Billing</span></button>
+        <button class="nav-link" data-view="receiving"><i data-lucide="package-plus"></i><span>Stock receiving</span></button>
+        <button class="nav-link" data-view="activity"><i data-lucide="arrow-left-right"></i><span>Activity</span></button>
+      </nav>
+      <div class="workspace-label tools-label">INTELLIGENCE</div>
+      <nav class="nav"><button class="nav-link" data-view="insights"><i data-lucide="sparkles"></i><span>AI insights</span><span class="new-badge">NEW</span></button></nav>
+      <div class="sidebar-bottom">
+        <div class="sidebar-help"><span class="help-icon"><i data-lucide="sparkles"></i></span><strong>A little more clarity.</strong><p>Better decisions start with a better view of your shop.</p><button data-view="insights">Explore insights <i data-lucide="arrow-up-right"></i></button></div>
+        <button class="profile"><span class="avatar">AS</span><span><strong>Admin account</strong><small>Store owner</small></span><i data-lucide="chevrons-up-down"></i></button>
+      </div>
+    </aside>
+    <div class="main-wrap">
+      <header class="topbar">
+        <button class="icon-button mobile-menu" id="menu-button" aria-label="Open menu"><i data-lucide="menu"></i></button>
+        <div class="breadcrumb"><span>Workspace</span><i data-lucide="chevron-right"></i><strong id="breadcrumb">Overview</strong></div>
+        <div class="top-actions"><span class="demo-indicator"><span></span> Demo workspace</span><div class="divider"></div><label class="branch-select"><i data-lucide="store"></i><select id="branch-select" aria-label="Choose branch"><option value="all">All branches</option><option value="Koregaon Park">Koregaon Park</option><option value="Baner">Baner</option></select><i data-lucide="chevron-down"></i></label><span class="top-avatar">AS</span></div>
+      </header>
+      <main id="main-content"></main>
+      <footer><span>Stockroom demo <span class="footer-dot">·</span> Built for better retail days.</span><button id="reset-demo">Reset demo data</button></footer>
+    </div>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
