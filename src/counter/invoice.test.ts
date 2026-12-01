@@ -78,7 +78,7 @@ describe('invoice', () => {
       payment: { method: 'upi', tenderedPaise: null, changePaise: 0 },
     });
     expect(invoice.lines).toEqual([{
-      lineNo: 1, name: 'Demo USB-C cable', hsnCode: '8544', pricePaise: 29900, quantity: 2, gstRateBp: 1800,
+      lineNo: 1, sku: 'DEMO-CABLE-01', name: 'Demo USB-C cable', hsnCode: '8544', pricePaise: 29900, quantity: 2, gstRateBp: 1800,
       discountPaise: 1800, taxablePaise: 58000, cgstPaise: 5220, sgstPaise: 5220, amountPaise: 68440, imeis: [],
     }]);
   });

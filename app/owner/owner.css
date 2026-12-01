@@ -54,3 +54,90 @@ fieldset.field { border: 1px solid #94a3b8; border-radius: 6px; margin: 0; paddi
 .merge-box { border: 2px solid #f59e0b; border-radius: 8px; padding: 12px 16px; display: grid; gap: 8px; }
 .merge-box h3 { margin: 0; }
 .merge-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+/* Charts and the busy-hours heatmap, shared with the demo (copied from app/workspace.css). */
+:root {
+  --navy: #4f46e5; /* primary action colour; name kept so existing rules follow the theme */
+  --navy-hover: #4338ca;
+  --navy-soft: #eef2ff;
+  --sidebar: #0f172a;
+  --sidebar-hover: #1e293b;
+  --page: #f4f5f8;
+  --ink: #0f172a;
+  --muted: #475569;
+  --line: #e2e8f0;
+  --rule: #e2e8f0;
+  --soft: #f8fafc;
+  --saffron: #f59e0b;
+  --saffron-hover: #d97706;
+  --saffron-ink: #92400e;
+  --saffron-bg: #fef3c7;
+  --green: #047857;
+  --green-bg: #d1fae5;
+  --red: #b91c1c;
+  --red-bg: #fee2e2;
+  --branch-a: #4f46e5;
+  --branch-b: #d97706;
+  --focus: #4f46e5;
+  --field-border: #80879a; /* 3.6:1 on white (WCAG 1.4.11 needs 3:1) */
+  --radius: 12px;
+  --accent: var(--navy);
+  font-family: 'Inter', system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--page);
+  font-synthesis: none;
+}
+.empty { padding: 28px 12px; color: var(--muted); text-align: center; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.catalog-list .empty { grid-column: 1 / -1; }
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.chart-card { min-width: 0; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; }
+.chart-card.wide { grid-column: 1 / -1; }
+.chart-card h3 { margin: 0 0 12px; font-size: 16px; }
+.chart-card.stat strong { display: block; font-size: 32px; font-variant-numeric: tabular-nums; }
+.chart-card.stat small { color: var(--muted); }
+.chart { margin: 0; }
+.chart-plot { position: relative; }
+.chart-plot svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart-axis { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chart-tooltip { position: absolute; transform: translate(-50%, calc(-100% - 10px)); display: grid; gap: 2px; padding: 8px 10px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; white-space: nowrap; pointer-events: none; }
+.chart-tooltip span { color: #c9cedb; }
+.chart-table { margin-top: 6px; font-size: 13px; color: var(--muted); }
+.chart-table summary { cursor: pointer; }
+.chart-table table { margin-top: 6px; border-collapse: collapse; color: var(--ink); }
+.chart-table th, .chart-table td { padding: 3px 14px 3px 0; text-align: left; font-weight: 400; font-variant-numeric: tabular-nums; }
+.ranked-bars { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.ranked-bars li { display: grid; grid-template-columns: minmax(90px, 160px) 1fr auto; align-items: center; gap: 12px; }
+.ranked-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.ranked-track { height: 14px; }
+.ranked-fill { display: block; height: 100%; border-radius: 0 4px 4px 0; }
+.ranked-value { min-width: 64px; text-align: right; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.chart-title { margin: 0 0 12px; font-size: 16px; font-weight: 700; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: -4px 0 8px; color: var(--muted); font-size: 13px; }
+.chart-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.legend-swatch { width: 12px; height: 12px; border-radius: 3px; }
+.chart-svg:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 4px; }
+.chart-table thead th { font-weight: 700; }
+/* Busy-hours heatmap */
+.heatmap-scroll { overflow-x: auto; }
+.heatmap table { border-collapse: separate; border-spacing: 2px; width: 100%; min-width: 420px; table-layout: fixed; }
+.heatmap th { color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.heatmap thead th { padding-bottom: 4px; text-align: center; }
+.heatmap tbody th { width: 52px; padding-right: 6px; text-align: right; white-space: nowrap; }
+.heat-cell { height: 32px; border-radius: 4px; background: var(--soft); box-shadow: inset 0 0 0 1px var(--line); text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink); cursor: default; }
+.heat-cell.dark { color: #fff; }
+.heat-cell.active { outline: 2px solid var(--ink); outline-offset: 1px; }
+.heatmap-tip { min-height: 20px; margin: 8px 0 4px; font-size: 14px; }
+.heatmap-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; color: var(--muted); font-size: 13px; }
+.heat-legend { display: inline-flex; align-items: center; gap: 3px; }
+.heat-legend i { width: 16px; height: 12px; border-radius: 3px; }
+.heatmap-headline { display: grid; gap: 6px; margin: 0 0 14px; padding: 0; list-style: none; }
+.heatmap-headline li { font-size: 15px; }
+.freshness { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; color: var(--muted); font-size: 14px; }
+.chat { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.chat-turn { padding: 10px 12px; border-radius: 8px; display: grid; gap: 8px; }
+.chat-turn.user { background: #eef2ff; justify-self: end; max-width: 80%; }
+.chat-turn.assistant { background: #f8fafc; border: 1px solid #e2e8f0; }
+.chat-turn p { margin: 0; white-space: pre-wrap; }
+.chat-turn button { justify-self: start; }
+.grow { flex: 1; min-width: 200px; font: inherit; padding: 10px; border: 1px solid #94a3b8; border-radius: 6px; }

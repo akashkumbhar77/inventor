@@ -9,6 +9,10 @@ import { findPhone } from './serials.js';
 import { addProduct, adjustStock, editProduct, linkBarcode, receiveStock, stockValue, type NewProduct, type ProductEdit, type StockAdjustment, type StockReceipt } from './stock.js';
 import { can } from '../domain/permissions.js';
 import { isRestoreBlocked, RESTORE_BLOCK_MESSAGE } from './restore.js';
+import { recordReturn, type ReturnRequest } from './returns.js';
+import { dispatchTransfer, listTransfers, receiveTransfer, type DispatchRequest, type ReceiveRequest } from './transfers.js';
+import { createPurchaseOrder, listPurchaseOrders, receivePurchase, type PurchaseOrderRequest, type PurchaseReceiptRequest } from './purchasing.js';
+import { importProductCsv, previewProductCsv } from './catalog-csv.js';
 
 /**
  * Main-process counter session. The signed-in user and the branch are held here and never accepted from the UI.
@@ -118,5 +122,14 @@ export function createCounterSession(database: DatabaseSync, shop: ShopProfile, 
       if (!device) throw new Error('Counter is not provisioned');
       return completeSale(database, requireActor(), { ...request, branchId: String(device.branch_id) }, clock());
     },
+    recordReturn: (request: ReturnRequest) => recordReturn(database, writer(), request, clock()),
+    dispatchTransfer: (request: DispatchRequest) => dispatchTransfer(database, writer(), request, clock()),
+    receiveTransfer: (request: ReceiveRequest) => receiveTransfer(database, writer(), request, clock()),
+    createPurchaseOrder: (request: PurchaseOrderRequest) => createPurchaseOrder(database, writer(), request, clock()),
+    receivePurchase: (request: PurchaseReceiptRequest) => receivePurchase(database, writer(), request, clock()),
+    listTransfers: () => { requireActor(); return listTransfers(database); },
+    listPurchaseOrders: () => { requireActor(); return listPurchaseOrders(database); },
+    previewProductCsv: (text: string) => previewProductCsv(database, text),
+    importProductCsv: (requestId: string, text: string) => importProductCsv(database, writer(), requestId, text, clock()),
   };
 }

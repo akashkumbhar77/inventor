@@ -39,7 +39,8 @@ function hourSlot(hour: number, locale: "en" | "mr"): string {
   return sameHalf ? `${twelve(hour)}–${clock(hour + 1, locale)}` : `${clock(hour, locale)}–${clock(hour + 1, locale)}`;
 }
 
-function BusyHours({ data, branchName }: { data: DemoAnalytics["busyHours"]; branchName: string }) {
+/** Also used by the owner app on synced data. */
+export function BusyHours({ data, branchName }: { data: DemoAnalytics["busyHours"]; branchName: string }) {
   const { t, locale } = useLanguage();
   const weeks = Math.round(data.days / 7);
   if (!data.busiestHour || !data.quietestHour || !data.busiestDay) return <div className="empty">{t("No sales yet to show busy hours.", "गर्दीच्या वेळा दाखवण्यासाठी अजून विक्री नाही.")}</div>;
@@ -72,7 +73,7 @@ interface Turn {
   chart?: AssistantChartData | null;
 }
 
-function AnswerChart({ chart }: { chart: AssistantChartData }) {
+export function AnswerChart({ chart }: { chart: AssistantChartData }) {
   const { t } = useLanguage();
   const format = chart.unit === "rupees" ? rupees : (value: number) => `${value.toLocaleString("en-IN")} ${t("units", "नग")}`;
   return <ColumnChart title={chart.title} kind={chart.kind} points={chart.points} format={format} axis={chart.unit === "rupees" ? compactRupees : (value: number) => String(Math.round(value))} labelEvery={chart.points.length > 10 ? 3 : 1} />;

@@ -53,7 +53,7 @@ function CounterApp() {
         <>
           {/* Billing stays mounted while the owner uses Stock, so a bill in progress is not lost. */}
           {user.canSell && <div hidden={tab !== 'billing'}><Billing shop={shop} emailEnabled={shop.emailEnabled} canManageStock={user.canManageStock} active={tab === 'billing'} /></div>}
-          {tab === 'stock' && hasStock && <StockScreen caps={user} />}
+          {tab === 'stock' && hasStock && <StockScreen caps={user} branchId={shop.branchId} />}
         </>
       )}
     </>

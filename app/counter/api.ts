@@ -4,10 +4,14 @@ import type { SaleRequest, SaleResult } from '../../src/counter/sale.js';
 import type { NewProduct, ProductEdit, StockAdjustment, StockReceipt } from '../../src/counter/stock.js';
 import type { SyncStatus } from '../../src/counter/sync-runner.js';
 export type { ProductEdit, StockAdjustment };
+export type { ReturnRequest } from '../../src/counter/returns.js';
+export type { DispatchRequest, ReceiveRequest } from '../../src/counter/transfers.js';
+export type { PurchaseOrderRequest, PurchaseReceiptRequest } from '../../src/counter/purchasing.js';
+export type { CsvPreview } from '../../src/counter/catalog-csv.js';
 
 export type { CatalogItem, InvoiceView, RecentBill, ShopProfile };
 export type SaleInput = Omit<SaleRequest, 'branchId'>;
-export type CounterShop = ShopProfile & { testMode: boolean; emailEnabled: boolean; provisioned: boolean };
+export type CounterShop = ShopProfile & { testMode: boolean; emailEnabled: boolean; provisioned: boolean; branchId: 'branch-a' | 'branch-b' | null };
 export interface Capabilities {
   canManageStock: boolean;
   canSell: boolean;
@@ -17,7 +21,7 @@ export interface Capabilities {
 }
 export type CounterSyncStatus = SyncStatus & { deviceId: string | null; server: string | null; signedInUserId: string | null };
 
-type Bridge = Record<'shop' | 'users' | 'signIn' | 'signOut' | 'catalog' | 'completeSale' | 'recentBills' | 'addProduct' | 'linkBarcode' | 'receiveStock' | 'adjustStock' | 'stockValue' | 'findPhone' | 'editProduct' | 'invoice' | 'openWhatsApp' | 'emailBill' | 'syncStatus' | 'syncNow' | 'connectSync', (input?: unknown) => Promise<unknown>>;
+type Bridge = Record<'shop' | 'users' | 'signIn' | 'signOut' | 'catalog' | 'completeSale' | 'recentBills' | 'addProduct' | 'linkBarcode' | 'receiveStock' | 'adjustStock' | 'stockValue' | 'findPhone' | 'editProduct' | 'invoice' | 'openWhatsApp' | 'emailBill' | 'syncStatus' | 'syncNow' | 'connectSync' | 'recordReturn' | 'dispatchTransfer' | 'receiveTransfer' | 'createPurchaseOrder' | 'receivePurchase' | 'previewProductCsv' | 'importProductCsv' | 'listTransfers' | 'listPurchaseOrders', (input?: unknown) => Promise<unknown>>;
 type Response<T> = { ok: true; value: T } | { ok: false; error: string };
 
 declare global {
@@ -55,4 +59,13 @@ export const counterApi = {
   syncStatus: () => call<CounterSyncStatus>('syncStatus'),
   syncNow: () => call<void>('syncNow'),
   connectSync: (server: string, code: string) => call<{ replaced: boolean; known?: number; remaining?: number; lost?: number }>('connectSync', { server, code }),
+  recordReturn: (request: import('../../src/counter/returns.js').ReturnRequest) => call<{ returnId: string }>('recordReturn', request),
+  dispatchTransfer: (request: import('../../src/counter/transfers.js').DispatchRequest) => call<{ transferId: string }>('dispatchTransfer', request),
+  receiveTransfer: (request: import('../../src/counter/transfers.js').ReceiveRequest) => call<{ transferId: string; acceptedQuantity: number; shortQuantity: number }>('receiveTransfer', request),
+  createPurchaseOrder: (request: import('../../src/counter/purchasing.js').PurchaseOrderRequest) => call<{ purchaseOrderId: string }>('createPurchaseOrder', request),
+  receivePurchase: (request: import('../../src/counter/purchasing.js').PurchaseReceiptRequest) => call<{ received: number; outstanding: number }>('receivePurchase', request),
+  previewProductCsv: (text: string) => call<import('../../src/counter/catalog-csv.js').CsvPreview>('previewProductCsv', { text }),
+  importProductCsv: (requestId: string, text: string) => call<{ imported: number }>('importProductCsv', { requestId, text }),
+  listTransfers: () => call<{ transferId: string; sourceBranchId: string; destinationBranchId: string; sku: string; quantity: number; status: string; acceptedQuantity: number | null; shortQuantity: number | null; dispatchedAt: string; receivedAt: string | null }[]>('listTransfers'),
+  listPurchaseOrders: () => call<{ purchaseOrderId: string; branchId: string; supplierName: string; reference: string | null; status: string; createdAt: string; lines: { sku: string; orderedQuantity: number; receivedQuantity: number; unitCostPaise: number }[] }[]>('listPurchaseOrders'),
 };

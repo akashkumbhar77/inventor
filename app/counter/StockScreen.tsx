@@ -167,6 +167,173 @@ function ReceivePanel({ catalog, reload, onUnknownBarcode }: { catalog: CatalogI
   );
 }
 
+function OperationsPanel({ catalog, reload, branchId }: { catalog: CatalogItem[]; reload: () => void; branchId: 'branch-a' | 'branch-b' | null }) {
+  const [tab, setTab] = useState<'return' | 'transfer' | 'purchase' | 'csv'>('return');
+  const [bills, setBills] = useState<Awaited<ReturnType<typeof counterApi.recentBills>>>([]);
+  const [billId, setBillId] = useState('');
+  const [invoice, setInvoice] = useState<Awaited<ReturnType<typeof counterApi.invoice>> | null>(null);
+  const [returnLines, setReturnLines] = useState<Record<string, { fit: string; unfit: string }>>({});
+  const [transferSku, setTransferSku] = useState('');
+  const [transferDestination, setTransferDestination] = useState<'branch-a' | 'branch-b'>(branchId === 'branch-b' ? 'branch-a' : 'branch-b');
+  const [transferQuantity, setTransferQuantity] = useState('1');
+  const [transfers, setTransfers] = useState<Awaited<ReturnType<typeof counterApi.listTransfers>>>([]);
+  const [acceptedTransfers, setAcceptedTransfers] = useState<Record<string, string>>({});
+  const [returnRequestId, setReturnRequestId] = useState(() => crypto.randomUUID());
+  const [transferRequestId, setTransferRequestId] = useState(() => crypto.randomUUID());
+  const [transferReceiveRequestIds, setTransferReceiveRequestIds] = useState<Record<string, string>>({});
+  const [poRequestId, setPoRequestId] = useState(() => crypto.randomUUID());
+  const [poReceiveRequestIds, setPoReceiveRequestIds] = useState<Record<string, string>>({});
+  const [csvRequestId, setCsvRequestId] = useState(() => crypto.randomUUID());
+  const [poLines, setPoLines] = useState<{ sku: string; quantity: string; cost: string }[]>([]);
+  const [supplier, setSupplier] = useState('');
+  const [reference, setReference] = useState('');
+  const [purchaseOrders, setPurchaseOrders] = useState<Awaited<ReturnType<typeof counterApi.listPurchaseOrders>>>([]);
+  const [csvText, setCsvText] = useState('');
+  const [csvPreview, setCsvPreview] = useState<Awaited<ReturnType<typeof counterApi.previewProductCsv>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  const load = useCallback(() => {
+    void counterApi.recentBills().then(setBills);
+    void counterApi.listTransfers().then(setTransfers);
+    void counterApi.listPurchaseOrders().then(setPurchaseOrders);
+  }, []);
+  useEffect(load, [load]);
+
+  const chooseBill = async (saleId: string) => {
+    setBillId(saleId);
+    setReturnLines({});
+    setError('');
+    if (!saleId) { setInvoice(null); return; }
+    try { setInvoice(await counterApi.invoice(saleId)); }
+    catch (e) { setError((e as Error).message); }
+  };
+
+  const recordReturn = async () => {
+    const bill = bills.find(item => item.saleId === billId);
+    if (!bill || !invoice) return;
+    const lines = invoice.lines.flatMap(line => {
+      const entry = returnLines[line.sku] ?? { fit: '0', unfit: '0' };
+      return [
+        ...(Number(entry.fit) > 0 ? [{ sku: line.sku, quantity: Number(entry.fit), resaleable: true }] : []),
+        ...(Number(entry.unfit) > 0 ? [{ sku: line.sku, quantity: Number(entry.unfit), resaleable: false }] : []),
+      ];
+    });
+    if (!lines.length) { setError('Enter at least one returned unit.'); return; }
+    setBusy(true); setError('');
+    try {
+      const result = await counterApi.recordReturn({ requestId: returnRequestId, checkoutId: bill.checkoutId, lines });
+      setMessage(`Return ${result.returnId} recorded. No refund or payment was created.`); setReturnRequestId(crypto.randomUUID());
+      setBillId(''); setInvoice(null); setReturnLines({}); reload(); load();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  const dispatch = async () => {
+    const quantity = Number(transferQuantity);
+    if (!transferSku || !Number.isSafeInteger(quantity) || quantity <= 0) { setError('Choose a product and positive quantity.'); return; }
+    setBusy(true); setError('');
+    try {
+      const result = await counterApi.dispatchTransfer({ requestId: transferRequestId, destinationBranchId: transferDestination, sku: transferSku, quantity });
+      setMessage(`Transfer ${result.transferId} dispatched.`); setTransferRequestId(crypto.randomUUID()); setTransferQuantity('1'); reload(); load();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  const receiveTransfer = async (transferId: string, quantity: number) => {
+    setBusy(true); setError('');
+    try {
+      const receiveRequestId = transferReceiveRequestIds[transferId] ?? crypto.randomUUID();
+      setTransferReceiveRequestIds(current => ({ ...current, [transferId]: receiveRequestId }));
+      const result = await counterApi.receiveTransfer({ requestId: receiveRequestId, transferId, acceptedQuantity: quantity });
+      setMessage(`Transfer received: ${result.acceptedQuantity} accepted, ${result.shortQuantity} short.`); setTransferReceiveRequestIds(current => ({ ...current, [transferId]: crypto.randomUUID() })); reload(); load();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  const createPO = async () => {
+    if (!supplier.trim() || !poLines.length) { setError('Enter a supplier and at least one PO line.'); return; }
+    const lines = poLines.map(line => ({ sku: line.sku, orderedQuantity: Number(line.quantity), unitCostPaise: costPaise(line.cost) ?? -1 }));
+    if (lines.some(line => !Number.isSafeInteger(line.orderedQuantity) || line.orderedQuantity <= 0 || line.unitCostPaise < 0)) { setError('Enter valid quantities and purchase costs.'); return; }
+    setBusy(true); setError('');
+    try {
+      const result = await counterApi.createPurchaseOrder({ requestId: poRequestId, supplierName: supplier.trim(), ...(reference.trim() ? { reference: reference.trim() } : {}), lines });
+      setMessage(`Purchase order ${result.purchaseOrderId} created.`); setPoRequestId(crypto.randomUUID()); setSupplier(''); setReference(''); setPoLines([]); load();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  const receivePO = async (purchaseOrderId: string, sku: string, quantity: number, unitCostPaise: number) => {
+    setBusy(true); setError('');
+    try {
+      const receiveKey = `${purchaseOrderId}:${sku}`;
+      const receiveRequestId = poReceiveRequestIds[receiveKey] ?? crypto.randomUUID();
+      setPoReceiveRequestIds(current => ({ ...current, [receiveKey]: receiveRequestId }));
+      const result = await counterApi.receivePurchase({ requestId: receiveRequestId, purchaseOrderId, lines: [{ sku, quantity, unitCostPaise }] });
+      setMessage(`Received ${result.received}; ${result.outstanding} units remain outstanding.`); setPoReceiveRequestIds(current => ({ ...current, [`${purchaseOrderId}:${sku}`]: crypto.randomUUID() })); reload(); load();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <section className="stock-panel" aria-label="Operations">
+      <h2>Operations</h2>
+      <div className="stock-tabs" role="tablist" aria-label="Operations">
+        {(['return', 'transfer', 'purchase', 'csv'] as const).map(item => (
+          <button key={item} type="button" role="tab" aria-selected={tab === item} onClick={() => { setTab(item); setError(''); setMessage(''); }}>
+            {item === 'return' ? 'Returns' : item === 'transfer' ? 'Transfers' : item === 'purchase' ? 'Purchasing' : 'Catalog CSV'}
+          </button>
+        ))}
+      </div>
+      {message && <p className="notice" role="status">{message}</p>}
+      {error && <p className="counter-error" role="alert">{error}</p>}
+
+      {tab === 'return' && (
+        <div className="operation-block">
+          <label className="field">Original bill<select value={billId} onChange={e => void chooseBill(e.target.value)}>
+            <option value="">Choose a bill</option>{bills.map(bill => <option key={bill.saleId} value={bill.saleId}>{bill.invoiceNumber} · ₹{(bill.totalPaise / 100).toFixed(2)}</option>)}</select></label>
+          {invoice?.lines.map(line => {
+            const entry = returnLines[line.sku] ?? { fit: '0', unfit: '0' };
+            const set = (field: 'fit' | 'unfit', value: string) => setReturnLines(current => ({ ...current, [line.sku]: { fit: field === 'fit' ? value : entry.fit, unfit: field === 'unfit' ? value : entry.unfit } }));
+            return <div className="receive-line" key={line.sku}><strong>{line.name}</strong><label className="field">Fit for resale<input type="number" min={0} max={line.quantity} value={entry.fit} onChange={e => set('fit', e.target.value)} /></label><label className="field">Not fit<input type="number" min={0} max={line.quantity} value={entry.unfit} onChange={e => set('unfit', e.target.value)} /></label></div>;
+          })}
+          <button type="button" className="big-button primary" disabled={busy || !invoice} onClick={() => void recordReturn()}>{busy ? 'Saving…' : 'Record return'}</button>
+        </div>
+      )}
+
+      {tab === 'transfer' && (
+        <div className="operation-block">
+          <label className="field">Product<select value={transferSku} onChange={e => setTransferSku(e.target.value)}><option value="">Choose product</option>{catalog.map(item => <option key={item.sku} value={item.sku}>{item.name} · {item.stock} in stock</option>)}</select></label>
+          <label className="field">Destination<select value={transferDestination} onChange={e => setTransferDestination(e.target.value as 'branch-a' | 'branch-b')}><option value="branch-b">Branch B</option><option value="branch-a">Branch A</option></select></label>
+          <label className="field">Quantity<input type="number" min={1} value={transferQuantity} onChange={e => setTransferQuantity(e.target.value)} /></label>
+          <button type="button" className="big-button primary" disabled={busy || !transferSku} onClick={() => void dispatch()}>{busy ? 'Saving…' : 'Dispatch transfer'}</button>
+          {transfers.length > 0 && <ul className="operation-list">{transfers.map(item => <li key={item.transferId}><strong>{item.transferId.slice(0, 8)}</strong> · {item.sku} · {item.quantity} · {item.status}{item.status === 'dispatched' && branchId === item.destinationBranchId && <><label className="field">Accepted quantity<input type="number" min={0} max={item.quantity} value={acceptedTransfers[item.transferId] ?? String(item.quantity)} onChange={e => setAcceptedTransfers(current => ({ ...current, [item.transferId]: e.target.value }))} /></label><button type="button" className="link-button" onClick={() => void receiveTransfer(item.transferId, Number(acceptedTransfers[item.transferId] ?? item.quantity))}>Receive</button></>}</li>)}</ul>}
+        </div>
+      )}
+
+      {tab === 'purchase' && (
+        <div className="operation-block">
+          <label className="field">Supplier<input value={supplier} maxLength={120} onChange={e => setSupplier(e.target.value)} /></label>
+          <label className="field">Reference<input value={reference} maxLength={60} onChange={e => setReference(e.target.value)} /></label>
+          {poLines.map((line, index) => <div className="receive-line" key={index}><select aria-label={`PO product ${index + 1}`} value={line.sku} onChange={e => setPoLines(current => current.map((item, i) => i === index ? { ...item, sku: e.target.value } : item))}><option value="">Choose product</option>{catalog.map(item => <option key={item.sku} value={item.sku}>{item.name}</option>)}</select><input aria-label={`PO quantity ${index + 1}`} type="number" min={1} value={line.quantity} onChange={e => setPoLines(current => current.map((item, i) => i === index ? { ...item, quantity: e.target.value } : item))} /><input aria-label={`PO cost ${index + 1}`} inputMode="decimal" value={line.cost} onChange={e => setPoLines(current => current.map((item, i) => i === index ? { ...item, cost: e.target.value } : item))} /></div>)}
+          <button type="button" className="link-button" onClick={() => setPoLines(current => [...current, { sku: '', quantity: '1', cost: '' }])}>Add PO line</button>
+          <button type="button" className="big-button primary" disabled={busy || !supplier.trim() || !poLines.length} onClick={() => void createPO()}>{busy ? 'Saving…' : 'Create purchase order'}</button>
+          {purchaseOrders.map(order => <div className="receive-line" key={order.purchaseOrderId}><strong>{order.supplierName}</strong>{order.lines.map(line => <div key={line.sku}>{line.sku}: {line.receivedQuantity} of {line.orderedQuantity}{order.branchId === branchId && line.receivedQuantity < line.orderedQuantity && <button type="button" className="link-button" onClick={() => void receivePO(order.purchaseOrderId, line.sku, line.orderedQuantity - line.receivedQuantity, line.unitCostPaise)}>Receive remaining</button>}</div>)}</div>)}
+        </div>
+      )}
+
+      {tab === 'csv' && (
+        <div className="operation-block">
+          <label className="field">CSV text<textarea value={csvText} maxLength={5_000_000} onChange={e => setCsvText(e.target.value)} /></label>
+          <button type="button" className="big-button" disabled={!csvText.trim()} onClick={() => void counterApi.previewProductCsv(csvText).then(setCsvPreview, e => setError((e as Error).message))}>Preview</button>
+          {csvPreview && <><p className={csvPreview.valid ? 'notice' : 'counter-error'}>{csvPreview.valid ? `${csvPreview.rows.length} row(s) valid` : csvPreview.errors.join('; ')}</p>{csvPreview.valid && <button type="button" className="big-button primary" disabled={busy} onClick={() => void (async () => { setBusy(true); setError(''); try { const result = await counterApi.importProductCsv(csvRequestId, csvText); setMessage(`${result.imported} product(s) imported.`); setCsvRequestId(crypto.randomUUID()); reload(); load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } })()}>Import all rows</button>}</>}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function CorrectPanel({ catalog, reload }: { catalog: CatalogItem[]; reload: () => void }) {
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [item, setItem] = useState<CatalogItem | null>(null);
@@ -421,7 +588,7 @@ function ValuePanel({ version }: { version: number }) {
 }
 
 /** Owner: receive stock, add products, see stock value. Owner and manager: correct stock. */
-export function StockScreen({ caps }: { caps: Capabilities }) {
+export function StockScreen({ caps, branchId }: { caps: Capabilities; branchId: 'branch-a' | 'branch-b' | null }) {
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [version, setVersion] = useState(0);
   const [formKey, setFormKey] = useState(0);
@@ -442,6 +609,7 @@ export function StockScreen({ caps }: { caps: Capabilities }) {
     <main className="stock-screen">
       {caps.canManageStock && <button type="button" className="big-button scanner-button" onClick={() => setTesting(true)}>Test scanner</button>}
       <div className="stock-column">
+        {caps.canManageStock && <OperationsPanel catalog={catalog} reload={reload} branchId={branchId} />}
         {caps.canManageStock && <ReceivePanel catalog={catalog} reload={reload} onUnknownBarcode={code => {
           // Unknown box: start the Add product form with this barcode filled in.
           setPrefill(code); setFormKey(key => key + 1);

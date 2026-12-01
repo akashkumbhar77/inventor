@@ -53,7 +53,7 @@ try {
   assert.equal(page.url(), 'stockroom://app/counter.html');
   assert.equal(await page.evaluate(() => 'require' in window), false);
   assert.deepEqual(await page.evaluate(() => Object.keys(window.counter ?? {}).sort()),
-    ['addProduct', 'adjustStock', 'catalog', 'completeSale', 'connectSync', 'editProduct', 'emailBill', 'findPhone', 'invoice', 'linkBarcode', 'openWhatsApp', 'receiveStock', 'recentBills', 'shop', 'signIn', 'signOut', 'stockValue', 'syncNow', 'syncStatus', 'users']);
+    ['addProduct', 'adjustStock', 'catalog', 'completeSale', 'connectSync', 'createPurchaseOrder', 'dispatchTransfer', 'editProduct', 'emailBill', 'findPhone', 'importProductCsv', 'invoice', 'linkBarcode', 'listPurchaseOrders', 'listTransfers', 'openWhatsApp', 'previewProductCsv', 'receivePurchase', 'receiveStock', 'receiveTransfer', 'recentBills', 'recordReturn', 'shop', 'signIn', 'signOut', 'stockValue', 'syncNow', 'syncStatus', 'users']);
   assert.equal(await page.getByText('TEST MODE – bills are not valid').count(), 1);
   await page.getByTestId('sync-status').filter({ hasText: 'Not connected to server' }).waitFor();
   // Connecting needs the owner, even through the bridge directly.

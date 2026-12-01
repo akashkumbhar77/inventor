@@ -33,6 +33,7 @@ export interface CatalogItem {
 
 export interface InvoiceLine {
   lineNo: number;
+  sku: string;
   name: string;
   hsnCode: string;
   pricePaise: number;
@@ -78,6 +79,7 @@ export function listCatalog(database: DatabaseSync): CatalogItem[] {
 
 export interface RecentBill {
   saleId: string;
+  checkoutId: string;
   invoiceNumber: string;
   createdAt: string;
   totalPaise: number;
@@ -87,10 +89,10 @@ export interface RecentBill {
 /** The last bills saved at this counter's branch, newest first by save order (not by clock, which may be wrong). */
 export function listRecentBills(database: DatabaseSync, limit = 20): RecentBill[] {
   return database.prepare(`
-    SELECT s.id, s.invoice_number, s.created_at, s.total_paise, s.customer_name FROM sales s JOIN devices d ON d.branch_id = s.branch_id
+    SELECT s.id, s.checkout_id, s.invoice_number, s.created_at, s.total_paise, s.customer_name FROM sales s JOIN devices d ON d.branch_id = s.branch_id
     WHERE s.invoice_number IS NOT NULL ORDER BY s.rowid DESC LIMIT ?`).all(limit)
     .map(row => ({
-      saleId: String(row.id), invoiceNumber: String(row.invoice_number), createdAt: String(row.created_at),
+      saleId: String(row.id), checkoutId: String(row.checkout_id), invoiceNumber: String(row.invoice_number), createdAt: String(row.created_at),
       totalPaise: Number(row.total_paise), customerName: row.customer_name === null ? null : String(row.customer_name),
     }));
 }
@@ -104,10 +106,10 @@ export function getInvoice(database: DatabaseSync, saleId: string): InvoiceView 
     WHERE s.id = ? AND s.invoice_number IS NOT NULL`).get(saleId);
   if (!sale) throw new Error('Bill not found');
   const lines = database.prepare(`
-    SELECT line_no, name, hsn_code, unit_price_paise, quantity, gst_rate_bp, discount_paise, taxable_paise, cgst_paise, sgst_paise, imeis
+    SELECT line_no, sku, name, hsn_code, unit_price_paise, quantity, gst_rate_bp, discount_paise, taxable_paise, cgst_paise, sgst_paise, imeis
     FROM sale_lines WHERE sale_id = ? ORDER BY line_no`).all(saleId).map(row => {
     const line = {
-      lineNo: Number(row.line_no), name: String(row.name), hsnCode: String(row.hsn_code), pricePaise: Number(row.unit_price_paise),
+      lineNo: Number(row.line_no), sku: String(row.sku), name: String(row.name), hsnCode: String(row.hsn_code), pricePaise: Number(row.unit_price_paise),
       quantity: Number(row.quantity), gstRateBp: Number(row.gst_rate_bp), discountPaise: Number(row.discount_paise),
       taxablePaise: Number(row.taxable_paise), cgstPaise: Number(row.cgst_paise), sgstPaise: Number(row.sgst_paise),
       imeis: row.imeis === null ? [] : JSON.parse(String(row.imeis)) as { imei: string; imei2?: string }[],

@@ -43,6 +43,24 @@ export const schemas = {
   }).refine(sale => sale.lines.reduce((sum, line) => sum + line.amountPaise, 0) === sale.totalPaise, 'Sale total does not match its lines'),
   'product.created': z.looseObject({ ...common, ...productFields, barcode: z.string().min(1).max(64).nullable(), openingQuantity: z.number().int().min(0).max(99_999), costPaise: paise.nullable() }),
   'barcode.linked': z.looseObject({ ...common, sku: id, barcode: z.string().min(1).max(64) }),
+  'sale.returned': z.looseObject({
+    ...common, returnId: id, checkoutId: id,
+    lines: z.array(z.looseObject({ sku: id, quantity, resaleable: z.boolean() })).min(1).max(200),
+  }),
+  'transfer.dispatched': z.looseObject({ ...common, transferId: id, destinationBranchId: z.enum(['branch-a', 'branch-b']), sku: id, quantity }),
+  'transfer.received': z.looseObject({ ...common, transferId: id, sku: id, acceptedQuantity: z.number().int().min(0).max(2 ** 31 - 1), shortQuantity: z.number().int().min(0).max(2 ** 31 - 1) }),
+  'purchase_order.created': z.looseObject({
+    ...common, purchaseOrderId: id, supplierName: z.string().min(1).max(120), reference: z.string().max(60).nullable(),
+    lines: z.array(z.looseObject({ sku: id, orderedQuantity: quantity, unitCostPaise: paise })).min(1).max(200).refine(lines => new Set(lines.map(line => line.sku)).size === lines.length, 'Purchase order lines must contain unique SKUs'),
+  }),
+  'purchase.received': z.looseObject({
+    ...common, receiptId: id, purchaseOrderId: id,
+    lines: z.array(z.looseObject({ sku: id, quantity, unitCostPaise: paise })).min(1).max(200).refine(lines => new Set(lines.map(line => line.sku)).size === lines.length, 'Purchase receipt lines must contain unique SKUs'),
+  }),
+  'catalog.imported': z.looseObject({
+    ...common, requestId: id,
+    rows: z.array(z.looseObject({ sku: id, name: z.string().min(1).max(80), pricePaise: paise, gstRateBp: z.number().int().min(0).max(10_000), hsnCode: z.string().max(8), barcode: z.string().nullable(), serialTracked: z.boolean(), imeisPerUnit: z.union([z.literal(1), z.literal(2)]).nullable() })).min(1).max(10_000),
+  }),
   'stock.received': z.looseObject({
     ...common, receiptId: id, reference: z.string().max(60).nullable(),
     lines: z.array(z.looseObject({ sku: id, quantity, unitCostPaise: paise, units: z.array(phone).optional() })).min(1).max(200),
@@ -156,6 +174,183 @@ export const appliers: { [T in OperationType]: (context: ApplyContext, operation
   async 'barcode.linked'(context, link) {
     await findProduct(context, link.sku);
     await linkBarcodes(context, link.sku, [link.barcode], link.createdAt);
+  },
+
+  async 'sale.returned'(context, returned) {
+    const sale = await context.tx.query<{ id: string }>('SELECT id FROM sale WHERE checkout_id = $1 AND branch_id = $2 LIMIT 1', [returned.checkoutId, context.branchId]);
+    if (sale.rows.length === 0) {
+      context.anomalies.push({ cause: 'unknown_sale_return', detail: `Return ${returned.returnId} references unknown checkout ${returned.checkoutId} at ${context.branchId}` });
+      return;
+    }
+    const requestedBySku = new Map<string, number>();
+    for (const line of returned.lines) {
+      const saleLine = await context.tx.query<{ quantity: number }>('SELECT quantity FROM sale_line WHERE sale_id = $1 AND sku = $2', [sale.rows[0]!.id, line.sku]);
+      if (saleLine.rows.length === 0) {
+        context.anomalies.push({ cause: 'unknown_return_line', detail: `${line.sku} is not on checkout ${returned.checkoutId}` });
+        return;
+      }
+      const already = await context.tx.query<{ quantity: number }>(`SELECT coalesce(sum(srl.quantity), 0)::int AS quantity
+        FROM sale_return sr JOIN sale_return_line srl ON srl.return_id = sr.id
+        WHERE sr.checkout_id = $1 AND srl.sku = $2`, [returned.checkoutId, line.sku]);
+      const priorInPayload = requestedBySku.get(line.sku) ?? 0;
+      if (line.quantity > saleLine.rows[0]!.quantity - already.rows[0]!.quantity - priorInPayload) {
+        context.anomalies.push({ cause: 'return_over_quantity', detail: `${line.sku} exceeds remaining quantity on checkout ${returned.checkoutId}` });
+        return;
+      }
+      requestedBySku.set(line.sku, priorInPayload + line.quantity);
+    }
+    const inserted = await context.tx.query(`INSERT INTO sale_return (id, operation_id, checkout_id, branch_id, user_id, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING id`,
+    [returned.returnId, context.operationId, returned.checkoutId, context.branchId, returned.userId, returned.createdAt]);
+    if (inserted.rows.length === 0) {
+      context.anomalies.push({ cause: 'duplicate_document', detail: `Return ${returned.returnId} is already on record` });
+      return;
+    }
+    for (const [index, line] of returned.lines.entries()) {
+      await context.tx.query('INSERT INTO sale_return_line (return_id, line_no, sku, quantity, resaleable) VALUES ($1, $2, $3, $4, $5)',
+        [returned.returnId, index + 1, line.sku, line.quantity, line.resaleable]);
+      if (line.resaleable) {
+        await findProduct(context, line.sku);
+        await move(context, line.sku, line.quantity, 'return', null, returned.createdAt);
+      }
+    }
+  },
+
+  async 'transfer.dispatched'(context, transfer) {
+    if (transfer.destinationBranchId === context.branchId) {
+      context.anomalies.push({ cause: 'same_branch_transfer', detail: `Transfer ${transfer.transferId} has the same source and destination ${context.branchId}` });
+      return;
+    }
+    const inserted = await context.tx.query(`INSERT INTO transfer (id, dispatch_operation_id, source_branch_id, destination_branch_id, sku, quantity, status, dispatched_at)
+      VALUES ($1, $2, $3, $4, $5, $6, 'dispatched', $7) ON CONFLICT DO NOTHING RETURNING id`,
+    [transfer.transferId, context.operationId, context.branchId, transfer.destinationBranchId, transfer.sku, transfer.quantity, transfer.createdAt]);
+    if (inserted.rows.length === 0) {
+      context.anomalies.push({ cause: 'duplicate_document', detail: `Transfer ${transfer.transferId} is already dispatched` });
+      return;
+    }
+    const product = await findProduct(context, transfer.sku);
+    if (!product) return;
+    await move(context, transfer.sku, -transfer.quantity, 'transfer_dispatch', null, transfer.createdAt);
+  },
+
+  async 'transfer.received'(context, transfer) {
+    const duplicate = await context.tx.query('SELECT 1 FROM transfer_receipt WHERE operation_id = $1 OR transfer_id = $2 LIMIT 1', [context.operationId, transfer.transferId]);
+    if (duplicate.rows.length > 0) {
+      context.anomalies.push({ cause: 'duplicate_document', detail: `Transfer receipt ${context.operationId} is already on record` });
+      return;
+    }
+    const current = await context.tx.query<{ destination_branch_id: string; sku: string; quantity: number }>(
+      'SELECT destination_branch_id, sku, quantity FROM transfer WHERE id = $1', [transfer.transferId]);
+    if (current.rows.length === 0) {
+      context.anomalies.push({ cause: 'unknown_transfer', detail: `Receipt refers to unknown transfer ${transfer.transferId}` });
+      return;
+    } else if (current.rows[0]!.destination_branch_id !== context.branchId) {
+      context.anomalies.push({ cause: 'wrong_destination', detail: `Transfer ${transfer.transferId} is for ${current.rows[0]!.destination_branch_id}, not ${context.branchId}` });
+      return;
+    } else if (transfer.acceptedQuantity > current.rows[0]!.quantity) {
+      context.anomalies.push({ cause: 'transfer_over_receipt', detail: `Transfer ${transfer.transferId} received more than dispatched` });
+      return;
+    } else if (transfer.sku !== current.rows[0]!.sku) {
+      context.anomalies.push({ cause: 'transfer_sku_mismatch', detail: `Transfer ${transfer.transferId} payload SKU ${transfer.sku} does not match dispatched SKU ${current.rows[0]!.sku}` });
+      return;
+    } else if (transfer.acceptedQuantity + transfer.shortQuantity !== current.rows[0]!.quantity) {
+      context.anomalies.push({ cause: 'transfer_quantity_mismatch', detail: `Transfer ${transfer.transferId} accepted and short quantities do not equal dispatched quantity` });
+      return;
+    }
+    const inserted = await context.tx.query(`INSERT INTO transfer_receipt (id, operation_id, transfer_id, branch_id, user_id, accepted_quantity, short_quantity, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING RETURNING id`,
+    [context.operationId, context.operationId, transfer.transferId, context.branchId, transfer.userId, transfer.acceptedQuantity, transfer.shortQuantity, transfer.createdAt]);
+    if (inserted.rows.length === 0) {
+      context.anomalies.push({ cause: 'duplicate_document', detail: `Transfer receipt ${context.operationId} is already on record` });
+      return;
+    } else {
+      const status = transfer.shortQuantity === 0 ? 'received' : 'discrepancy';
+      await context.tx.query('UPDATE transfer SET status = $2, accepted_quantity = $3, short_quantity = $4, received_at = $5 WHERE id = $1',
+        [transfer.transferId, status, transfer.acceptedQuantity, transfer.shortQuantity, transfer.createdAt]);
+    }
+    if (transfer.acceptedQuantity > 0) {
+      await findProduct(context, transfer.sku);
+      await move(context, transfer.sku, transfer.acceptedQuantity, 'transfer_receive', null, transfer.createdAt);
+    }
+  },
+
+  async 'purchase_order.created'(context, order) {
+    const inserted = await context.tx.query(`INSERT INTO purchase_order (id, operation_id, branch_id, supplier_name, reference, status, created_at)
+      VALUES ($1, $2, $3, $4, $5, 'open', $6) ON CONFLICT DO NOTHING RETURNING id`,
+    [order.purchaseOrderId, context.operationId, context.branchId, order.supplierName, order.reference, order.createdAt]);
+    if (inserted.rows.length === 0) {
+      context.anomalies.push({ cause: 'duplicate_document', detail: `Purchase order ${order.purchaseOrderId} is already on record` });
+      return;
+    }
+    for (const line of order.lines) {
+      const product = await findProduct(context, line.sku);
+      if (!product) {
+        await context.tx.query('DELETE FROM purchase_order_line WHERE purchase_order_id = $1', [order.purchaseOrderId]);
+        await context.tx.query('DELETE FROM purchase_order WHERE id = $1', [order.purchaseOrderId]);
+        return;
+      }
+      await context.tx.query(`INSERT INTO purchase_order_line (purchase_order_id, sku, ordered_quantity, received_quantity, unit_cost_paise)
+        VALUES ($1, $2, $3, 0, $4)`, [order.purchaseOrderId, line.sku, line.orderedQuantity, line.unitCostPaise]);
+    }
+  },
+
+  async 'purchase.received'(context, receipt) {
+    const order = await context.tx.query<{ id: string }>('SELECT id FROM purchase_order WHERE id = $1 AND branch_id = $2', [receipt.purchaseOrderId, context.branchId]);
+    if (order.rows.length === 0) {
+      context.anomalies.push({ cause: 'unknown_purchase_order', detail: `Receipt ${receipt.receiptId} references unknown PO ${receipt.purchaseOrderId} at ${context.branchId}` });
+      return;
+    }
+    for (const line of receipt.lines) {
+      const product = await findProduct(context, line.sku);
+      if (product?.serial_tracked) {
+        context.anomalies.push({ cause: 'serial_purchase_receipt_blocked', detail: `IMEI-tracked SKU ${line.sku} cannot be received through a PO until serial PO support exists` });
+        return;
+      }
+      const orderLine = await context.tx.query<{ ordered_quantity: number; received_quantity: number }>('SELECT ordered_quantity, received_quantity FROM purchase_order_line WHERE purchase_order_id = $1 AND sku = $2', [receipt.purchaseOrderId, line.sku]);
+      if (orderLine.rows.length === 0) {
+        context.anomalies.push({ cause: 'unknown_purchase_line', detail: `${line.sku} is not on purchase order ${receipt.purchaseOrderId}` });
+        return;
+      }
+      if (line.quantity > orderLine.rows[0]!.ordered_quantity - orderLine.rows[0]!.received_quantity) {
+        context.anomalies.push({ cause: 'purchase_over_receipt', detail: `${line.sku} exceeds the outstanding quantity on ${receipt.purchaseOrderId}` });
+        return;
+      }
+    }
+    const inserted = await context.tx.query(`INSERT INTO purchase_receipt (id, operation_id, purchase_order_id, branch_id, user_id, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING id`,
+    [receipt.receiptId, context.operationId, receipt.purchaseOrderId, context.branchId, receipt.userId, receipt.createdAt]);
+    if (inserted.rows.length === 0) {
+      context.anomalies.push({ cause: 'duplicate_document', detail: `Purchase receipt ${context.operationId} is already on record` });
+      return;
+    }
+    const receiptId = receipt.receiptId;
+    for (const line of receipt.lines) {
+      await findProduct(context, line.sku);
+      const orderLine = await context.tx.query<{ ordered_quantity: number; received_quantity: number }>(
+        'SELECT ordered_quantity, received_quantity FROM purchase_order_line WHERE purchase_order_id = $1 AND sku = $2',
+        [receipt.purchaseOrderId, line.sku]);
+      await context.tx.query(`INSERT INTO purchase_receipt_line (receipt_id, sku, quantity, unit_cost_paise) VALUES ($1, $2, $3, $4)`,
+        [receiptId, line.sku, line.quantity, line.unitCostPaise]);
+      await context.tx.query(`UPDATE purchase_order_line SET received_quantity = received_quantity + $3
+        WHERE purchase_order_id = $1 AND sku = $2`, [receipt.purchaseOrderId, line.sku, line.quantity]);
+      await move(context, line.sku, line.quantity, 'purchase_receipt', line.quantity * line.unitCostPaise, receipt.createdAt);
+    }
+    const remaining = await context.tx.query<{ outstanding: number }>(
+      'SELECT coalesce(sum(ordered_quantity - received_quantity), 0)::int AS outstanding FROM purchase_order_line WHERE purchase_order_id = $1',
+      [receipt.purchaseOrderId]);
+    if (remaining.rows[0]!.outstanding === 0) {
+      await context.tx.query("UPDATE purchase_order SET status = 'closed' WHERE id = $1", [receipt.purchaseOrderId]);
+    }
+  },
+
+  async 'catalog.imported'(context, catalog) {
+    for (const row of catalog.rows) {
+      await context.tx.query(`INSERT INTO product (branch_id, sku, name, price_paise, gst_rate_bp, hsn_code, price_version, serial_tracked, imeis_per_unit, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9, $9) ON CONFLICT DO NOTHING`,
+      [context.branchId, row.sku, row.name, row.pricePaise, row.gstRateBp, row.hsnCode, row.serialTracked, row.imeisPerUnit, catalog.createdAt]);
+      await context.tx.query('INSERT INTO inventory_balance (branch_id, sku, quantity) VALUES ($1, $2, 0) ON CONFLICT DO NOTHING', [context.branchId, row.sku]);
+      if (row.barcode) await linkBarcodes(context, row.sku, [row.barcode], catalog.createdAt);
+    }
   },
 
   async 'stock.received'(context, receipt) {

@@ -196,7 +196,7 @@ try {
   await owner.getByLabel('Password').fill(ownerPassword);
   await owner.getByLabel('Code from the authenticator app').fill(totp(1)); // the setup code's step is spent; the next step is accepted
   await owner.getByRole('button', { name: 'Sign in' }).click();
-  await owner.getByRole('heading', { name: 'Connect a counter' }).waitFor();
+  await owner.getByRole('heading', { name: 'Sales overview' }).waitFor(); // the owner app opens on Insights
   await owner.getByRole('button', { name: 'Staff', exact: true }).click();
   for (const [member, role] of [[STAFF.owner, 'owner'], [STAFF.cashier, 'cashier']] as const) {
     const add = owner.getByRole('form', { name: 'Add staff' });
@@ -233,6 +233,7 @@ try {
   const secret = await counterSecret();
   assert.ok(!readFileSync(join(profile, 'sync.json'), 'utf8').includes(secret), 'device secret is stored encrypted');
   await owner.reload();
+  await owner.getByRole('button', { name: 'Counters' }).click();
   await owner.getByRole('cell', { name: deviceId }).waitFor();
   assert.equal(await owner.getByRole('row', { name: new RegExp(deviceId) }).getByText('Syncing').count(), 1);
   step(`New counter connected first with the code (a wrong code and a down server were refused), took Branch A from the server, downloaded both staff, and the counter owner signed in with the PIN set in the owner app; owner app lists ${deviceId} as syncing`);
@@ -344,6 +345,18 @@ try {
   assert.deepEqual(await centralStock(), counterStock());
   step(`Owner changed the cable to ₹249 in the owner app while the cashier had it in an open bill; after Sync now the sale was refused once, then ${repriced} completed at ₹249; the owner app shows the change applied and stock still matches`);
 
+  // E2b. Step 5b: the owner's Insights page shows the synced sales, how current they are, and the busy hours.
+  await owner.getByRole('button', { name: 'Insights' }).click();
+  const todayPaise = Number((await central.query("SELECT coalesce(SUM(total_paise), 0)::bigint AS n FROM sale WHERE created_at >= date_trunc('day', now())")).rows[0].n);
+  const todayBills = Number((await central.query("SELECT COUNT(*)::int AS n FROM sale WHERE created_at >= date_trunc('day', now())")).rows[0].n);
+  await owner.getByTestId('sales-total').filter({ hasText: `₹${(todayPaise / 100).toLocaleString('en-IN', { maximumFractionDigits: 0 })}` }).waitFor();
+  assert.equal(await owner.getByTestId('sales-bills').innerText(), String(todayBills));
+  const freshness = owner.getByRole('note', { name: 'How current these figures are' }).first();
+  await freshness.getByText(/Branch A.*synced/).waitFor();
+  await freshness.getByText('Includes test bills (testing)').waitFor();
+  await owner.getByText('Busiest time:').waitFor();
+  step(`Owner Insights shows today's ${todayBills} synced bills totalling ₹${(todayPaise / 100).toLocaleString('en-IN')}, says Branch A just synced and that test bills are included, and draws the busy-hours heatmap`);
+
   // E3. D7: the same boxed cable exists at Branch B (inserted on the server here, standing in for Branch B's counter).
   await central.query(`INSERT INTO product (branch_id, sku, name, price_paise, gst_rate_bp, hsn_code, price_version, serial_tracked, created_at, updated_at)
     VALUES ('branch-b', 'B-000001', 'Type-C cable (Branch B)', 20900, 1800, '8544', 1, false, now(), now())`);
@@ -373,6 +386,7 @@ try {
   invoices.push(await sellCable(page));
   await strip(page, /^Sync paused · 1 waiting – contact the owner \(ref [0-9a-f]{8}\)$/);
   await owner.reload();
+  await owner.getByRole('button', { name: 'Counters' }).click();
   await owner.getByRole('row', { name: new RegExp(deviceId) }).getByText('Paused').waitFor();
   await owner.getByRole('button', { name: 'Sync issues' }).click();
   await owner.getByText('1 counter is paused.').waitFor();

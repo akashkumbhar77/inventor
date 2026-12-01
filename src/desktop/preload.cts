@@ -24,4 +24,13 @@ contextBridge.exposeInMainWorld('counter', {
   syncStatus: call('counter:syncStatus'),
   syncNow: call('counter:syncNow'),
   connectSync: call('counter:connectSync'),
+  recordReturn: call('counter:recordReturn'),
+  dispatchTransfer: call('counter:dispatchTransfer'),
+  receiveTransfer: call('counter:receiveTransfer'),
+  createPurchaseOrder: call('counter:createPurchaseOrder'),
+  receivePurchase: call('counter:receivePurchase'),
+  previewProductCsv: call('counter:previewProductCsv'),
+  importProductCsv: call('counter:importProductCsv'),
+  listTransfers: call('counter:listTransfers'),
+  listPurchaseOrders: call('counter:listPurchaseOrders'),
 });

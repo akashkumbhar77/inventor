@@ -201,6 +201,123 @@ model StockReceiptLine {
   @@map("stock_receipt_line")
 }
 
+model PurchaseOrder {
+  id           String   @id
+  operationId  String   @unique @map("operation_id")
+  branchId     String   @map("branch_id")
+  supplierName String   @map("supplier_name")
+  reference    String?
+  status       String   @default("open")
+  createdAt    DateTime @map("created_at") @db.Timestamptz(3)
+
+  lines     PurchaseOrderLine[]
+  receipts  PurchaseReceipt[]
+
+  @@index([branchId, createdAt])
+  @@map("purchase_order")
+}
+
+model PurchaseOrderLine {
+  purchaseOrderId String @map("purchase_order_id")
+  sku             String
+  orderedQuantity Int    @map("ordered_quantity")
+  receivedQuantity Int   @default(0) @map("received_quantity")
+  unitCostPaise   BigInt @map("unit_cost_paise")
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+
+  @@id([purchaseOrderId, sku])
+  @@map("purchase_order_line")
+}
+
+model PurchaseReceipt {
+  id              String   @id
+  operationId     String   @unique @map("operation_id")
+  purchaseOrderId String   @map("purchase_order_id")
+  branchId        String   @map("branch_id")
+  userId          String   @map("user_id")
+  createdAt       DateTime @map("created_at") @db.Timestamptz(3)
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+  lines         PurchaseReceiptLine[]
+
+  @@index([purchaseOrderId, createdAt])
+  @@map("purchase_receipt")
+}
+
+model Transfer {
+  id                   String   @id
+  dispatchOperationId  String   @unique @map("dispatch_operation_id")
+  sourceBranchId       String   @map("source_branch_id")
+  destinationBranchId  String   @map("destination_branch_id")
+  sku                  String
+  quantity             Int
+  status               String
+  acceptedQuantity     Int?     @map("accepted_quantity")
+  shortQuantity        Int?     @map("short_quantity")
+  dispatchedAt         DateTime @map("dispatched_at") @db.Timestamptz(3)
+  receivedAt           DateTime? @map("received_at") @db.Timestamptz(3)
+
+  receipt TransferReceipt?
+
+  @@index([destinationBranchId, status])
+  @@map("transfer")
+}
+
+model TransferReceipt {
+  id            String   @id
+  operationId   String   @unique @map("operation_id")
+  transferId    String   @unique @map("transfer_id")
+  branchId      String   @map("branch_id")
+  userId        String   @map("user_id")
+  acceptedQuantity Int    @map("accepted_quantity")
+  shortQuantity    Int    @map("short_quantity")
+  createdAt     DateTime @map("created_at") @db.Timestamptz(3)
+
+  transfer Transfer @relation(fields: [transferId], references: [id])
+
+  @@map("transfer_receipt")
+}
+
+model SaleReturn {
+  id          String   @id
+  operationId String   @unique @map("operation_id")
+  checkoutId  String   @map("checkout_id")
+  branchId    String   @map("branch_id")
+  userId      String   @map("user_id")
+  createdAt   DateTime @map("created_at") @db.Timestamptz(3)
+
+  lines SaleReturnLine[]
+
+  @@index([branchId, createdAt])
+  @@map("sale_return")
+}
+
+model SaleReturnLine {
+  returnId  String @map("return_id")
+  lineNo    Int    @map("line_no")
+  sku       String
+  quantity  Int
+  resaleable Boolean
+
+  saleReturn SaleReturn @relation(fields: [returnId], references: [id])
+
+  @@id([returnId, lineNo])
+  @@map("sale_return_line")
+}
+
+model PurchaseReceiptLine {
+  receiptId     String @map("receipt_id")
+  sku           String
+  quantity      Int
+  unitCostPaise BigInt @map("unit_cost_paise")
+
+  receipt PurchaseReceipt @relation(fields: [receiptId], references: [id])
+
+  @@id([receiptId, sku])
+  @@map("purchase_receipt_line")
+}
+
 model StockAdjustment {
   id           String   @id
   operationId  String   @unique @map("operation_id")

@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { resolve } from 'node:path';
+import type { AssistantProvider } from '../demo/assistant.js';
+import type { Speech } from '../demo/speech.js';
 import type { Alerts } from './alerts.js';
 import { ownerControllers, ownerMiddleware } from './owner-routes.js';
 import { changesFor } from './staff.js';
@@ -26,6 +28,9 @@ export async function createSyncServer(options: {
   ownerKey?: Buffer | null;
   /** Built owner web app (npm run owner:build), served at /owner. */
   ownerStaticDir?: string;
+  /** The owner app's assistant and voice (step 5b). */
+  assistantProvider?: AssistantProvider | null;
+  speech?: Speech | null;
 }): Promise<INestApplication> {
   const now = options.now ?? (() => new Date());
   const logger = options.logger ?? createJsonLogger();
@@ -101,7 +106,7 @@ export async function createSyncServer(options: {
     }
   }
 
-  @Module({ controllers: [SyncController, ...ownerControllers({ db: options.db, logger, now, ownerKey: options.ownerKey ?? null })] })
+  @Module({ controllers: [SyncController, ...ownerControllers({ db: options.db, logger, now, ownerKey: options.ownerKey ?? null, assistantProvider: options.assistantProvider, speech: options.speech })] })
   class SyncModule {}
 
   const application = await NestFactory.create(SyncModule, { logger, bodyParser: false });

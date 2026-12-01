@@ -7,6 +7,7 @@ export type Action =
   | 'stock.receive'
   | 'sale.create'
   | 'sale.discount'
+  | 'sale.return'
   | 'stock.adjust'
   | 'stock.value'
   | 'transfer.manage';
@@ -14,10 +15,9 @@ export type Action =
 // Confirmed 2026-11-28 (owner sign-off pending, see docs/BUSINESS_DECISIONS.md §7): the "Proposed" column of docs/BUSINESS_DECISIONS.md §3.
 // Discounts: any role, any amount (confirmed 2026-11-28). Anything not listed (returns, reports, AI, manager writes) is denied.
 const GRANTS: Record<Role, readonly Action[]> = {
-  owner: ['inventory.view', 'users.manage', 'product.edit', 'stock.receive', 'sale.create', 'sale.discount', 'stock.adjust', 'stock.value', 'transfer.manage'],
-  // Managers may correct stock (confirmed 2026-11-29). Cost visibility stays owner-only until decided.
-  manager: ['inventory.view', 'sale.discount', 'stock.adjust'],
-  cashier: ['inventory.view', 'sale.create', 'sale.discount'],
+  owner: ['inventory.view', 'users.manage', 'product.edit', 'stock.receive', 'sale.create', 'sale.discount', 'sale.return', 'stock.adjust', 'stock.value', 'transfer.manage'],
+  manager: ['inventory.view', 'sale.discount', 'sale.return', 'stock.receive', 'stock.adjust', 'transfer.manage'],
+  cashier: ['inventory.view', 'sale.create', 'sale.discount', 'sale.return'],
 };
 
 /** Confirmed 2026-11-28 (owner sign-off pending): a cached sign-in allows offline work for 24 hours after the last online sign-in. */

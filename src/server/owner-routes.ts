@@ -12,6 +12,10 @@ import {
   authenticateOwner, BRANCHES, completeSetup, createEnrolmentCode, enrolDevice, EnrolmentError, listCounters, OWNER_LIMITS, OwnerAuthError, OwnerInputError,
   reconcileReplacement, revokeCounter, signIn, signOut, startSetup, type OwnerView,
 } from './owner.js';
+import { dashboard, overviewPeriods, ownerOverview } from '../demo/analytics.js';
+import { AssistantUnavailableError, createAssistant, type AssistantProvider } from '../demo/assistant.js';
+import { maxSpokenCharacters, SpeechUnavailableError, type Speech } from '../demo/speech.js';
+import { loadReportData, type ReportData } from './reports.js';
 import { createProductCommand, decideMerge, listMergeSuggestions, listProducts, productChangesSchema } from './products.js';
 import { createStaff, listStaff, STAFF_ROLES, updateStaff } from './staff.js';
 import { authenticateDevice, DeviceAuthError, listOpenIssues, resolveIssue, type SyncDatabase } from './sync.js';
@@ -84,7 +88,7 @@ function servePage(root: string | null, path: string, response: ServerResponse):
   if (!inside(target) || !existsSync(target) || !statSync(target).isFile()) target = join(root, 'index.html');
   response.statusCode = 200;
   response.setHeader('content-type', CONTENT_TYPES[extname(target)] ?? 'application/octet-stream');
-  response.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  response.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   response.setHeader('x-content-type-options', 'nosniff');
   response.setHeader('referrer-policy', 'no-referrer');
   response.setHeader('cache-control', target.endsWith('index.html') ? 'no-store' : 'public, max-age=3600');
@@ -108,6 +112,23 @@ const reconcileSchema = z.strictObject({
   pending: z.array(z.strictObject({ operationId: z.string().min(1).max(100), sequence: z.number().int().positive() })).max(100_000),
 });
 const pin = z.string().regex(/^\d{6}$/);
+const reportBranch = z.enum(['branch-a', 'branch-b']);
+const assistantSchema = z.strictObject({
+  branch: reportBranch,
+  conversation: z.array(z.strictObject({ role: z.enum(['user', 'assistant']), text: z.string().trim().min(1).max(2000) })).min(1).max(20),
+});
+const transcribeSchema = z.strictObject({ audio: z.string().min(1).max(600_000).regex(/^[A-Za-z0-9+/]+=*$/), mimeType: z.enum(['audio/webm', 'audio/ogg', 'audio/wav', 'audio/mp4']) });
+const speakSchema = z.strictObject({ text: z.string().trim().min(1).max(maxSpokenCharacters) });
+
+/** What the assistant is told about where its figures come from, so it can say how current they are. */
+function dataNote(data: ReportData, now: Date): string {
+  const when = (iso: string | null) => (iso ? `${Math.max(0, Math.round((now.getTime() - Date.parse(iso)) / 60_000))} minutes ago` : 'never (no counter connected)');
+  return [
+    `Figures come from the shop's billing counters as they last synced: Branch A ${when(data.freshness[0]?.lastSync ?? null)}, Branch B ${when(data.freshness[1]?.lastSync ?? null)}. Sales made since a counter last synced are not included yet; say so when it matters.`,
+    data.includesTestBills ? 'Bills made while the counters are in test mode are included (the shop is still testing).' : 'Only real bills are included.',
+    'Product stock levels have no reorder levels yet, so "low stock" means out of stock.',
+  ].join(' ');
+}
 const staffCreateSchema = z.strictObject({ name: z.string().max(60), role: z.enum(STAFF_ROLES), branchIds: z.array(z.enum(BRANCHES)).min(1).max(2), pin });
 const staffUpdateSchema = z.strictObject({ name: z.string().max(60).optional(), role: z.enum(STAFF_ROLES).optional(), branchIds: z.array(z.enum(BRANCHES)).min(1).max(2).optional(), active: z.boolean().optional(), pin: pin.optional() });
 
@@ -118,7 +139,11 @@ function parse<T extends z.ZodType>(schema: T, body: unknown, requestId: string)
 }
 
 /** Owner web API (slice 4) and counter enrolment. Every handler here runs after ownerMiddleware. */
-export function ownerControllers(options: { db: SyncDatabase; logger: LoggerService; now: () => Date; ownerKey: Buffer | null }) {
+export function ownerControllers(options: {
+  db: SyncDatabase; logger: LoggerService; now: () => Date; ownerKey: Buffer | null;
+  /** Approved for real shop data on 2026-11-30 (requester); customer details never reach the server. */
+  assistantProvider?: AssistantProvider | null; speech?: Speech | null;
+}) {
   const { db, logger, now } = options;
   const key = (requestId: string) => {
     if (!options.ownerKey) throw new ServiceUnavailableException({ code: 'OWNER_NOT_CONFIGURED', message: 'Owner sign-in is not set up on this server (OWNER_TOTP_KEY).', requestId });
@@ -294,6 +319,121 @@ export function ownerControllers(options: { db: SyncDatabase; logger: LoggerServ
         return result;
       } catch (error) {
         return inputError(error, request.requestId);
+      }
+    }
+
+    /** Owner overview on synced data (step 5b). Every report says how current each branch is. */
+    @Get('reports/overview')
+    async overview(@Req() request: OwnerRequest, @Query('scope') scope: string | undefined, @Query('period') period: string | undefined) {
+      const parsed = z.object({ scope: z.enum(['both', 'branch-a', 'branch-b']), period: z.enum(overviewPeriods as [typeof overviewPeriods[number], ...typeof overviewPeriods[number][]]) }).safeParse({ scope, period });
+      if (!parsed.success) throw new BadRequestException({ code: 'OWNER_INVALID', requestId: request.requestId });
+      const data = await loadReportData(db, now());
+      return { ...ownerOverview(data.sales, parsed.data.scope, parsed.data.period, now()), freshness: data.freshness, includesTestBills: data.includesTestBills };
+    }
+
+    @Get('purchasing')
+    async purchasing() {
+      const { rows } = await db.query<{ id: string; branch_id: string; supplier_name: string; reference: string | null; status: string; created_at: Date; sku: string; ordered_quantity: number; received_quantity: number; unit_cost_paise: string | number }>(`
+        SELECT po.id, po.branch_id, po.supplier_name, po.reference, po.status, po.created_at,
+          pol.sku, pol.ordered_quantity, pol.received_quantity, pol.unit_cost_paise
+        FROM purchase_order po JOIN purchase_order_line pol ON pol.purchase_order_id = po.id
+        ORDER BY po.created_at DESC, pol.sku`);
+      const orders = new Map<string, { purchaseOrderId: string; branchId: string; supplierName: string; reference: string | null; status: string; createdAt: string; lines: { sku: string; orderedQuantity: number; receivedQuantity: number; unitCostPaise: number }[] }>();
+      for (const row of rows) {
+        const line = { sku: row.sku, orderedQuantity: Number(row.ordered_quantity), receivedQuantity: Number(row.received_quantity), unitCostPaise: Number(row.unit_cost_paise) };
+        const order = orders.get(row.id);
+        if (order) order.lines.push(line);
+        else orders.set(row.id, { purchaseOrderId: row.id, branchId: row.branch_id, supplierName: row.supplier_name, reference: row.reference, status: row.status, createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString(), lines: [line] });
+      }
+      return [...orders.values()];
+    }
+
+    @Get('transfers')
+    async transfers() {
+      const { rows } = await db.query<{ id: string; source_branch_id: string; destination_branch_id: string; sku: string; quantity: number; status: string; accepted_quantity: number | null; short_quantity: number | null; dispatched_at: Date; received_at: Date | null }>(`
+        SELECT id, source_branch_id, destination_branch_id, sku, quantity, status, accepted_quantity, short_quantity, dispatched_at, received_at
+        FROM transfer ORDER BY dispatched_at DESC`);
+      return rows.map(row => ({
+        transferId: row.id, sourceBranchId: row.source_branch_id, destinationBranchId: row.destination_branch_id, sku: row.sku,
+        quantity: Number(row.quantity), status: row.status, acceptedQuantity: row.accepted_quantity === null ? null : Number(row.accepted_quantity),
+        shortQuantity: row.short_quantity === null ? null : Number(row.short_quantity),
+        dispatchedAt: row.dispatched_at instanceof Date ? row.dispatched_at.toISOString() : new Date(row.dispatched_at).toISOString(),
+        receivedAt: row.received_at === null ? null : (row.received_at instanceof Date ? row.received_at.toISOString() : new Date(row.received_at).toISOString()),
+      }));
+    }
+
+    @Get('returns')
+    async returns() {
+      const { rows } = await db.query<{ id: string; checkout_id: string; branch_id: string; created_at: Date; sku: string; quantity: number; resaleable: boolean }>(`
+        SELECT sr.id, sr.checkout_id, sr.branch_id, sr.created_at, rl.sku, rl.quantity, rl.resaleable
+        FROM sale_return sr JOIN sale_return_line rl ON rl.return_id = sr.id
+        ORDER BY sr.created_at DESC, rl.sku`);
+      const returns = new Map<string, { returnId: string; checkoutId: string; branchId: string; createdAt: string; lines: { sku: string; quantity: number; resaleable: boolean }[] }>();
+      for (const row of rows) {
+        const line = { sku: row.sku, quantity: Number(row.quantity), resaleable: row.resaleable };
+        const existing = returns.get(row.id);
+        if (existing) existing.lines.push(line);
+        else returns.set(row.id, { returnId: row.id, checkoutId: row.checkout_id, branchId: row.branch_id, createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString(), lines: [line] });
+      }
+      return [...returns.values()];
+    }
+
+    @Get('reports/branch')
+    async branchReport(@Req() request: OwnerRequest, @Query('branch') branch: string | undefined) {
+      const parsed = reportBranch.safeParse(branch);
+      if (!parsed.success) throw new BadRequestException({ code: 'OWNER_INVALID', requestId: request.requestId });
+      const data = await loadReportData(db, now());
+      const { stockValuePaise: _sellingValue, ...charts } = dashboard(data.sales, data.products, parsed.data, now());
+      return { ...charts, freshness: data.freshness, includesTestBills: data.includesTestBills };
+    }
+
+    @Post('assistant')
+    @HttpCode(200)
+    async assistant(@Req() request: OwnerRequest, @Body() body: unknown) {
+      const input = parse(assistantSchema, body, request.requestId);
+      const data = await loadReportData(db, now());
+      const ask = createAssistant({ allSales: () => data.sales, catalog: () => data.products, records: () => data.records }, options.assistantProvider ?? null, { dataNote: () => dataNote(data, now()) });
+      try {
+        const answer = await ask(input.branch, input.conversation, now());
+        // The question and answer are not logged: only who asked, and that it was answered.
+        logger.log('owner.assistant_answered', { requestId: request.requestId, ownerId: owner(request).id, turns: input.conversation.length, chart: answer.chart !== null });
+        return answer;
+      } catch (error) {
+        if (!(error instanceof AssistantUnavailableError)) throw error;
+        logger.warn('owner.assistant_unavailable', { requestId: request.requestId, ownerId: owner(request).id, status: error.status });
+        throw new HttpException({ code: 'AI_UNAVAILABLE', message: error.message, requestId: request.requestId }, error.status);
+      }
+    }
+
+    @Post('transcribe')
+    @HttpCode(200)
+    async transcribe(@Req() request: OwnerRequest, @Body() body: unknown) {
+      const input = parse(transcribeSchema, body, request.requestId);
+      if (!options.speech) throw new ServiceUnavailableException({ code: 'SPEECH_UNAVAILABLE', message: 'Voice is not set up on this server (SARVAM_API_KEY).', requestId: request.requestId });
+      try {
+        const text = await options.speech.transcribe(Buffer.from(input.audio, 'base64'), input.mimeType);
+        logger.log('owner.voice_transcribed', { requestId: request.requestId, ownerId: owner(request).id, audioBytes: Math.floor(input.audio.length * 0.75) });
+        return { text };
+      } catch (error) {
+        if (!(error instanceof SpeechUnavailableError)) throw error;
+        logger.warn('owner.voice_unavailable', { requestId: request.requestId, ownerId: owner(request).id, status: error.status });
+        throw new HttpException({ code: 'SPEECH_UNAVAILABLE', message: error.message, requestId: request.requestId }, error.status);
+      }
+    }
+
+    @Post('speak')
+    @HttpCode(200)
+    async speak(@Req() request: OwnerRequest, @Body() body: unknown) {
+      const input = parse(speakSchema, body, request.requestId);
+      if (!options.speech) throw new ServiceUnavailableException({ code: 'SPEECH_UNAVAILABLE', message: 'Voice is not set up on this server (SARVAM_API_KEY).', requestId: request.requestId });
+      try {
+        const audio = await options.speech.speak(input.text);
+        logger.log('owner.voice_spoken', { requestId: request.requestId, ownerId: owner(request).id, characters: input.text.length });
+        return { audio: Buffer.from(audio).toString('base64'), mimeType: 'audio/mpeg' };
+      } catch (error) {
+        if (!(error instanceof SpeechUnavailableError)) throw error;
+        logger.warn('owner.voice_unavailable', { requestId: request.requestId, ownerId: owner(request).id, status: error.status });
+        throw new HttpException({ code: 'SPEECH_UNAVAILABLE', message: error.message, requestId: request.requestId }, error.status);
       }
     }
 

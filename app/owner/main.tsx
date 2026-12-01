@@ -4,10 +4,12 @@ import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ownerApi, SignedOut, type Owner } from './api.js';
 import { Counters } from './Counters.js';
+import { Insights } from './Insights.js';
 import { Issues } from './Issues.js';
 import { Setup } from './Setup.js';
 import { SignIn } from './SignIn.js';
 import { Products } from './Products.js';
+import { Purchasing } from './Purchasing.js';
 import { Staff } from './Staff.js';
 import './owner.css';
 
@@ -18,7 +20,7 @@ if (setupToken) history.replaceState(null, '', window.location.pathname);
 function OwnerApp() {
   const [owner, setOwner] = useState<Owner | null | undefined>(undefined);
   const [setup, setSetup] = useState(setupToken);
-  const [tab, setTab] = useState<'counters' | 'staff' | 'products' | 'issues'>('counters');
+  const [tab, setTab] = useState<'insights' | 'counters' | 'staff' | 'products' | 'purchasing' | 'issues'>('insights');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -40,9 +42,11 @@ function OwnerApp() {
       <header className="bar">
         <strong>Stockroom owner</strong>
         <nav aria-label="Pages">
+          <button type="button" aria-current={tab === 'insights' ? 'page' : undefined} onClick={() => setTab('insights')}>Insights</button>
           <button type="button" aria-current={tab === 'counters' ? 'page' : undefined} onClick={() => setTab('counters')}>Counters</button>
           <button type="button" aria-current={tab === 'staff' ? 'page' : undefined} onClick={() => setTab('staff')}>Staff</button>
           <button type="button" aria-current={tab === 'products' ? 'page' : undefined} onClick={() => setTab('products')}>Products</button>
+          <button type="button" aria-current={tab === 'purchasing' ? 'page' : undefined} onClick={() => setTab('purchasing')}>Purchasing</button>
           <button type="button" aria-current={tab === 'issues' ? 'page' : undefined} onClick={() => setTab('issues')}>Sync issues</button>
         </nav>
         <span className="who">
@@ -51,7 +55,7 @@ function OwnerApp() {
         </span>
       </header>
       <main className="page">
-        {tab === 'counters' ? <Counters onError={onError} /> : tab === 'staff' ? <Staff onError={onError} /> : tab === 'products' ? <Products onError={onError} /> : <Issues onError={onError} />}
+        {tab === 'insights' ? <Insights onError={onError} /> : tab === 'counters' ? <Counters onError={onError} /> : tab === 'staff' ? <Staff onError={onError} /> : tab === 'products' ? <Products onError={onError} /> : tab === 'purchasing' ? <Purchasing onError={onError} /> : <Issues onError={onError} />}
       </main>
     </>
   );

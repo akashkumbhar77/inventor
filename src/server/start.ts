@@ -2,6 +2,8 @@ import pg from 'pg';
 import { createEmailAlerts, msUntilNextSummary, type Alerts } from './alerts.js';
 import { createPostgresDatabase } from './postgres.js';
 import { parseTotpKey } from './totp.js';
+import { resolveProvider } from '../demo/assistant.js';
+import { resolveSpeech } from '../demo/speech.js';
 import { createJsonLogger, createSyncServer } from './server.js';
 
 const logger = createJsonLogger();
@@ -66,7 +68,11 @@ if (!ownerKey) {
   }
   logger.warn('owner.disabled', { missing: ['OWNER_TOTP_KEY'], hint: 'Generate one with: openssl rand -base64 32' });
 }
-const application = await createSyncServer({ db, logger, alerts, ownerKey });
+// Assistant and voice in the owner app (approved for real shop data 2026-11-30). Without keys they answer "not set up".
+const assistantProvider = resolveProvider();
+const speech = resolveSpeech();
+logger.log('owner.ai_setup', { assistant: assistantProvider?.name ?? null, voice: speech !== null });
+const application = await createSyncServer({ db, logger, alerts, ownerKey, assistantProvider, speech });
 await application.listen(port, host);
 logger.log('startup.listening', { url: await application.getUrl() });
 

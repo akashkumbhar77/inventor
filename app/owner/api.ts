@@ -70,6 +70,67 @@ export interface MergeSuggestion {
   b: MergeSide;
 }
 
+export interface Freshness {
+  branchId: 'branch-a' | 'branch-b';
+  lastSync: string | null;
+  counters: number;
+}
+interface ReportMeta {
+  freshness: Freshness[];
+  includesTestBills: boolean;
+}
+type Totals = { totalPaise: number; bills: number; units: number; averageBillPaise: number };
+export interface Overview extends ReportMeta {
+  current: Totals;
+  previous: Totals;
+  byBranch: (Totals & { branch: 'branch-a' | 'branch-b' })[];
+  daily: { date: string; branchAPaise: number; branchBPaise: number; branchABills: number; branchBBills: number }[];
+  topProducts: { sku: string; name: string; units: number; revenuePaise: number }[];
+}
+export interface PurchaseOrderLine {
+  sku: string;
+  orderedQuantity: number;
+  receivedQuantity: number;
+  unitCostPaise: number;
+}
+export interface PurchaseOrderView {
+  purchaseOrderId: string;
+  branchId: 'branch-a' | 'branch-b';
+  supplierName: string;
+  reference: string | null;
+  status: 'open' | 'closed';
+  createdAt: string;
+  lines: PurchaseOrderLine[];
+}
+export interface TransferView {
+  transferId: string;
+  sourceBranchId: 'branch-a' | 'branch-b';
+  destinationBranchId: 'branch-a' | 'branch-b';
+  sku: string;
+  quantity: number;
+  status: 'dispatched' | 'received' | 'discrepancy';
+  acceptedQuantity: number | null;
+  shortQuantity: number | null;
+  dispatchedAt: string;
+  receivedAt: string | null;
+}
+export interface SaleReturnView {
+  returnId: string;
+  checkoutId: string;
+  branchId: 'branch-a' | 'branch-b';
+  createdAt: string;
+  lines: { sku: string; quantity: number; resaleable: boolean }[];
+}
+export interface BranchReport extends ReportMeta {
+  busyHours: { days: number; hours: number[]; bills: number[][]; busiestHour: { hour: number; bills: number } | null; quietestHour: { hour: number; bills: number } | null; busiestDay: { weekday: number; bills: number } | null };
+}
+export interface AssistantChart {
+  title: string;
+  kind: 'bar' | 'line';
+  unit: 'rupees' | 'units';
+  points: { label: string; value: number; detail?: string }[];
+}
+
 export class SignedOut extends Error {}
 
 async function call<T>(method: string, path: string, body?: unknown, background = false): Promise<T> {
@@ -112,6 +173,14 @@ export const ownerApi = {
   merges: () => call<MergeSuggestion[]>('GET', 'merges'),
   decideMerge: (a: MergeSide, b: MergeSide, decision: 'merged' | 'dismissed') =>
     call<{ groupId: string | null }>('POST', 'merges', { a: { branchId: a.branchId, sku: a.sku }, b: { branchId: b.branchId, sku: b.sku }, decision }),
+  overview: (scope: 'both' | 'branch-a' | 'branch-b', period: 'today' | 'last_7_days' | 'last_30_days') => call<Overview>('GET', `reports/overview?scope=${scope}&period=${period}`),
+  branchReport: (branch: 'branch-a' | 'branch-b') => call<BranchReport>('GET', `reports/branch?branch=${branch}`),
+  purchasing: () => call<PurchaseOrderView[]>('GET', 'purchasing'),
+  transfers: () => call<TransferView[]>('GET', 'transfers'),
+  returns: () => call<SaleReturnView[]>('GET', 'returns'),
+  ask: (branch: 'branch-a' | 'branch-b', conversation: { role: 'user' | 'assistant'; text: string }[]) => call<{ answer: string; chart: AssistantChart | null }>('POST', 'assistant', { branch, conversation }),
+  transcribe: (audio: string, mimeType: string) => call<{ text: string }>('POST', 'transcribe', { audio, mimeType }),
+  speak: (text: string) => call<{ audio: string; mimeType: string }>('POST', 'speak', { text }),
   issues: (background = false) => call<Issue[]>('GET', 'issues', undefined, background),
   resolve: (issueId: string, reason: string) => call<{ deviceId: string; resumed: boolean }>('POST', `issues/${issueId}/resolve`, { reason }),
 };

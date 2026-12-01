@@ -13,6 +13,9 @@ import type { ShopProfile } from '../counter/invoice.js';
 import { createCounterSession } from '../counter/session.js';
 import { BRANCH_CODES, isProvisioned, syncDeviceId } from '../counter/provision.js';
 import { createSyncConfigStore } from './sync-config.js';
+import type { ReturnRequest } from '../counter/returns.js';
+import type { DispatchRequest, ReceiveRequest } from '../counter/transfers.js';
+import type { PurchaseOrderRequest, PurchaseReceiptRequest } from '../counter/purchasing.js';
 
 const ORIGIN = 'stockroom://app/';
 const id = z.string().min(1).max(64);
@@ -55,6 +58,21 @@ const receiptSchema = z.object({
   }).strict()).min(1).max(200),
   reference: z.string().max(60).optional(),
 }).strict();
+
+const returnLine = z.object({ sku: id, quantity: z.number().int().positive().max(99_999), resaleable: z.boolean() }).strict();
+const returnSchema = z.object({ requestId: id, checkoutId: id, lines: z.array(returnLine).min(1).max(200) }).strict();
+const dispatchSchema = z.object({ requestId: id, destinationBranchId: z.enum(['branch-a', 'branch-b']), sku: id, quantity: z.number().int().positive().max(99_999) }).strict();
+const receiveSchema = z.object({ requestId: id, transferId: id, acceptedQuantity: z.number().int().min(0).max(99_999) }).strict();
+const purchaseOrderSchema = z.object({
+  requestId: id, supplierName: z.string().trim().min(1).max(120), reference: z.string().trim().min(1).max(60).optional(),
+  lines: z.array(z.object({ sku: id, orderedQuantity: z.number().int().positive().max(99_999), unitCostPaise: z.number().int().min(0).max(99_999_999_999) }).strict()).min(1).max(200),
+}).strict();
+const purchaseReceiptSchema = z.object({
+  requestId: id, purchaseOrderId: id,
+  lines: z.array(z.object({ sku: id, quantity: z.number().int().positive().max(99_999), unitCostPaise: z.number().int().min(0).max(99_999_999_999) }).strict()).min(1).max(200),
+}).strict();
+const csvImportSchema = z.object({ requestId: id, text: z.string().min(1).max(5_000_000) }).strict();
+const csvPreviewSchema = z.object({ text: z.string().min(1).max(5_000_000) }).strict();
 
 const adjustmentSchema = z.object({
   requestId: id, sku: id, quantity: z.number().int().min(-99_999).max(99_999).refine(value => value !== 0),
@@ -136,7 +154,7 @@ export function registerCounter(): () => void {
     ? { apiKey: process.env.BREVOAPIKEY, senderEmail: process.env.BREVO_SENDER_EMAIL, senderName: shop.name }
     : null;
 
-  handle('counter:shop', none, () => ({ ...shop, testMode: session.testMode(), emailEnabled: email !== null, provisioned: isProvisioned(database) }));
+  handle('counter:shop', none, () => ({ ...shop, testMode: session.testMode(), emailEnabled: email !== null, provisioned: isProvisioned(database), branchId: database.prepare('SELECT branch_id FROM devices').get()?.branch_id ?? null }));
   handle('counter:users', none, () => session.users());
   handle('counter:signIn', z.object({ userId: id, pin: z.string().regex(/^\d{6}$/) }).strict(), input => session.signIn(input.userId, input.pin));
   handle('counter:signOut', none, () => session.signOut());
@@ -201,6 +219,15 @@ export function registerCounter(): () => void {
     if (!url.startsWith('https://wa.me/')) throw new Error('Invalid WhatsApp link');
     await shell.openExternal(url);
   });
+  handle('counter:recordReturn', returnSchema, input => session.recordReturn(input as ReturnRequest));
+  handle('counter:dispatchTransfer', dispatchSchema, input => session.dispatchTransfer(input as DispatchRequest));
+  handle('counter:receiveTransfer', receiveSchema, input => session.receiveTransfer(input as ReceiveRequest));
+  handle('counter:createPurchaseOrder', purchaseOrderSchema, input => session.createPurchaseOrder(input as PurchaseOrderRequest));
+  handle('counter:receivePurchase', purchaseReceiptSchema, input => session.receivePurchase(input as PurchaseReceiptRequest));
+  handle('counter:previewProductCsv', csvPreviewSchema, input => session.previewProductCsv(input.text));
+  handle('counter:importProductCsv', csvImportSchema, input => session.importProductCsv(input.requestId, input.text));
+  handle('counter:listTransfers', none, () => session.listTransfers());
+  handle('counter:listPurchaseOrders', none, () => session.listPurchaseOrders());
   handle('counter:emailBill', z.object({ saleId: id, email: z.email().max(254) }).strict(), async (input, event) => {
     if (!email) throw new Error('Email is not set up on this counter');
     // The PDF is the bill screen as printed (print CSS hides the controls); the email text comes from the stored bill.

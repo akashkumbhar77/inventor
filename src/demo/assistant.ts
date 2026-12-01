@@ -54,7 +54,10 @@ function tool<S extends z.ZodType>(definition: { name: string; description: stri
   };
 }
 
-function tools(store: DemoStore, now: Date, setChart: (chart: AssistantChart) => void): LocalTool[] {
+/** What the assistant reads: the demo store, or the owner app's view of the central records. */
+export type AssistantData = Pick<DemoStore, 'allSales' | 'catalog' | 'records'>;
+
+function tools(store: AssistantData, now: Date, setChart: (chart: AssistantChart) => void): LocalTool[] {
   const sales = () => store.allSales();
   const json = (value: unknown) => JSON.stringify(value);
   return [
@@ -93,7 +96,7 @@ function tools(store: DemoStore, now: Date, setChart: (chart: AssistantChart) =>
     }),
     tool({
       name: 'get_stock_movements',
-      description: 'Recent stock changes recorded since the demo was last reset: sales, deliveries received, returns and transfers, newest first.',
+      description: 'Recent stock changes, newest first: sales, deliveries received, returns and transfers.',
       inputSchema: z.object({ branch: branchScope, limit: z.number().int().min(1).max(50) }),
       run: ({ branch, limit }) => json(store.records().movements.filter(move => branch === 'both' || move.branch === branch).slice(0, limit).map(move => ({ at: move.at, type: move.kind, branch: branchNames[move.branch], product: move.name, change: move.change, balanceAfter: move.balanceAfter, reference: move.reference, note: move.note }))),
     }),
@@ -120,10 +123,12 @@ function tools(store: DemoStore, now: Date, setChart: (chart: AssistantChart) =>
   ];
 }
 
-function systemPrompt(now: Date, branch: Branch): string {
+const DEMO_DATA_NOTE = 'All data is fictional demo data: about 30 days of sample sales history plus anything done in the demo since it was last reset. Today\'s sales come only from the demo.';
+
+function systemPrompt(now: Date, branch: Branch, dataNote: string): string {
   return [
     'You are the shop assistant inside Stockroom, an inventory and billing app for a two-branch electronics shop in Pune. You answer the owner\'s questions about sales and stock.',
-    'All data is fictional demo data: about 30 days of sample sales history plus anything done in the demo since it was last reset. Today\'s sales come only from the demo.',
+    dataNote,
     'Get every figure from the tools. Never estimate, invent or recall numbers. If the tools cannot answer a question, say what you can answer instead.',
     'You can only read data. If asked to change stock, prices, sales or products, explain that the owner must do that in the app.',
     'Reply in the language of the owner\'s latest question. If it is in Marathi (often spoken, so it may mix in English product names), reply in simple spoken-style Marathi in Devanagari; keep product names as they are. Branch A is शाखा अ and Branch B is शाखा ब.',
@@ -149,7 +154,8 @@ export function resolveProvider(env: NodeJS.ProcessEnv = process.env): Assistant
 
 const maxToolRounds = 8;
 
-export function createAssistant(store: DemoStore, provider: AssistantProvider | null = resolveProvider()) {
+/** `dataNote` tells the model where the figures come from (the demo, or the counters as last synced). */
+export function createAssistant(store: AssistantData, provider: AssistantProvider | null = resolveProvider(), options: { dataNote?: () => string } = {}) {
   return async function ask(branch: Branch, conversation: AssistantTurn[], now = new Date()): Promise<AssistantAnswer> {
     if (!provider) throw new AssistantUnavailableError('The AI assistant is not set up: add OPENROUTER_API_KEY or ANTHROPIC_API_KEY to the .env file and restart the demo.', 503);
     let chart: AssistantChart | null = null;
@@ -162,7 +168,7 @@ export function createAssistant(store: DemoStore, provider: AssistantProvider | 
           model: provider.model,
           max_tokens: 16000,
           output_config: { effort: 'low' },
-          system: systemPrompt(now, branch),
+          system: systemPrompt(now, branch, options.dataNote?.() ?? DEMO_DATA_NOTE),
           tools: definitions,
           messages,
         });

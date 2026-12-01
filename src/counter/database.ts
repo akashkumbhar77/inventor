@@ -133,6 +133,41 @@ export const MIGRATIONS: readonly (string | ((database: DatabaseSync) => void))[
   `
   CREATE TABLE sync_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `,
+  // 8: returns, branch transfers and purchase orders/receipts.
+  `
+  CREATE TABLE returns (
+    id TEXT PRIMARY KEY, request_key TEXT NOT NULL, checkout_id TEXT NOT NULL REFERENCES sales(checkout_id),
+    branch_id TEXT NOT NULL, user_id TEXT NOT NULL, created_at TEXT NOT NULL);
+  CREATE TABLE return_lines (
+    return_id TEXT NOT NULL REFERENCES returns(id), line_no INTEGER NOT NULL,
+    sku TEXT NOT NULL, quantity INTEGER NOT NULL CHECK (quantity > 0), resaleable INTEGER NOT NULL CHECK (resaleable IN (0, 1)),
+    PRIMARY KEY (return_id, line_no));
+  CREATE TABLE transfers (
+    id TEXT PRIMARY KEY, request_key TEXT NOT NULL, source_branch_id TEXT NOT NULL,
+    destination_branch_id TEXT NOT NULL, sku TEXT NOT NULL, quantity INTEGER NOT NULL CHECK (quantity > 0),
+    status TEXT NOT NULL CHECK (status IN ('dispatched', 'received', 'discrepancy')),
+    accepted_quantity INTEGER, short_quantity INTEGER, dispatched_at TEXT NOT NULL, received_at TEXT,
+    received_by TEXT);
+  CREATE TABLE purchase_orders (
+    id TEXT PRIMARY KEY, request_key TEXT NOT NULL, branch_id TEXT NOT NULL, supplier_name TEXT NOT NULL,
+    reference TEXT, status TEXT NOT NULL CHECK (status IN ('open', 'closed')) DEFAULT 'open', created_at TEXT NOT NULL);
+  CREATE TABLE purchase_order_lines (
+    purchase_order_id TEXT NOT NULL REFERENCES purchase_orders(id), sku TEXT NOT NULL,
+    ordered_quantity INTEGER NOT NULL CHECK (ordered_quantity > 0), unit_cost_paise INTEGER NOT NULL CHECK (unit_cost_paise >= 0),
+    PRIMARY KEY (purchase_order_id, sku));
+  CREATE TABLE purchase_receipts (
+    id TEXT PRIMARY KEY, request_key TEXT NOT NULL, purchase_order_id TEXT NOT NULL REFERENCES purchase_orders(id),
+    branch_id TEXT NOT NULL, user_id TEXT NOT NULL, created_at TEXT NOT NULL);
+  CREATE TABLE purchase_receipt_lines (
+    receipt_id TEXT NOT NULL REFERENCES purchase_receipts(id), line_no INTEGER NOT NULL,
+    sku TEXT NOT NULL, quantity INTEGER NOT NULL CHECK (quantity > 0), unit_cost_paise INTEGER NOT NULL CHECK (unit_cost_paise >= 0),
+    PRIMARY KEY (receipt_id, line_no));
+  ALTER TABLE transfers ADD COLUMN receive_request_id TEXT;
+  ALTER TABLE transfers ADD COLUMN receive_request_key TEXT;
+  ALTER TABLE movements ADD COLUMN transfer_id TEXT;
+  ALTER TABLE movements ADD COLUMN return_id TEXT;
+  ${appendOnly('returns')}${appendOnly('return_lines')}${appendOnly('purchase_order_lines')}${appendOnly('purchase_receipts')}${appendOnly('purchase_receipt_lines')}
+  `,
 ];
 
 /** Opens (creating if needed) the counter database and applies pending migrations, each in its own transaction. */

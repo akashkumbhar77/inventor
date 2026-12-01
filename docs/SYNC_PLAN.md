@@ -340,7 +340,22 @@ Built, on branch `feature/sync-slice-5`. Server migration `20261130090000_staff_
 - **Tests and rehearsal:** real backups taken with `VACUUM INTO`. The rehearsal restores the laptop from a backup taken before its last sale: billing stops, the owner makes a code in the browser and the counter re-registers. The old counter shows Revoked, the lost sale is raised, the next invoice skips past it, and the stock difference is exactly that sale.
 - **Not closed:** a restored counter that bills offline before reaching the server can still reuse invoice numbers; they're flagged when they sync. A restore tool that insists on checking in online first comes with backups (step 7). Until then a restore is a manual file copy (see [Windows test install](WINDOWS_POC.md)).
 
-Step 5 (staff, D9, D7, D3) is done apart from that step-7 item. Next: owner reports on real data (5b).
+Step 5 (staff, D9, D7, D3) is done apart from that step-7 item.
+
+### 5.6 Step 5b progress: owner reports on real data (2026-11-30)
+
+Built, on branch `feature/owner-reports`. It is based on the sync work plus `main`, which now includes PR #1 (Marathi voice, Insights in Electron, the busy-hours heatmap). There is no new migration.
+- **Owner app Insights page** (opens first after sign-in):
+  - sales, bills and average bill for both branches or one, for today, the last 7 days or the last 30 days, each compared with the period before
+  - daily sales for both branches over 30 days, and top products
+  - the busy-hours heatmap with its headline sentences
+  - the same calculations as the demo (`src/demo/analytics.ts`), now on synced data
+- **Freshness on every report:** each branch's last sync time ("synced 5 min ago", or "no counter connected"). Sales made at a counter since it last synced are not included.
+- **Test bills are included for now** (decided 2026-11-30), with "Includes test bills (testing)" shown on the reports. **Go-live:** set `INCLUDE_TEST_BILLS` in `src/server/reports.ts` to `false`.
+- **Merged products** (D7) count as one product. Products have no category or reorder level centrally, so categories are "Phones (IMEI tracked)" and "Other products", and "low stock" means out of stock. Stock value is left out until valuation is confirmed with the accountant.
+- **Assistant and voice:** the demo assistant (Anthropic) answers from synced figures. It's told how current each branch is and that test bills are included, and it never claims the data is fictional. Voice in and out uses Sarvam. These are approved for real shop data (2026-11-30). The server holds no customer details, so none can be sent. Logs record who asked and whether it was answered, never the question or the answer. Without keys, the assistant and voice say they are not set up.
+- **Rehearsal:** the owner's Insights page shows exactly today's synced bills and total, says Branch A just synced and that test bills are included, and draws the heatmap.
+- **Not built:** the demo's rule-based insight cards (written for demo data), and stock movements for corrections in the assistant's stock-change lookup.
 
 ## 6. Guardrails and Blockers That Still Apply
 
