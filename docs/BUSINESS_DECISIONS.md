@@ -1,6 +1,110 @@
 # Business Decisions and Discovery Checklist
 
-**Status:** Open for owner and staff confirmation, except the decisions in §7. This document records questions, not final policy. Default authorization must deny actions that have not been explicitly granted. Do not treat illustrative examples as shop rules.
+**Status:** This register contains confirmed decisions, owner answers and open items. Unless expressly marked for verification, owner answers define current policy. Default authorization must deny actions that have not been explicitly granted. Do not treat illustrative examples as shop rules.
+
+## Owner Answers (2026-12-01)
+
+These owner-provided answers supersede conflicting earlier statements, recorded decisions, proposals and current workflow code, including applicable open questions and proposed permissions below. They describe intended business behavior, not a legal/tax compliance determination. Accountant or qualified-adviser sign-off remains mandatory where noted.
+
+### Returns and Phone Disposition
+
+- Proposed customer wording: "Exchange or Credit Note within 7 days for manufacturing defects or unopened items with original tax invoice and intact packaging. No cash refunds unless approved by management." A qualified adviser must review the wording and applicable consumer-law obligations before printing.
+- Requests at the selling branch must be within 7 days of invoice date. After 7 days, branded phones/electronics go to the manufacturer's authorized service center under warranty. Require original invoice, box/accessories/manuals, intact seals, and no physical/liquid/customer-induced damage.
+- Store Manager or Owner approval via manager override/PIN is required. Cashiers cannot process standalone returns. Returns are accepted only at the original selling branch.
+- Record exact returned amount, tax reversal, and intended payout method (cash, UPI/bank transfer, store credit note). The app does not execute payments. Cash refunds require management approval.
+- Scan and match every returned IMEI to its original sale. The unit enters Returned/Quarantine, never sellable stock. A Manager or authorized In-House Technician inspects and assigns sealed/unactivated resale, Open-Box/Demo SKU (opened/activated but defect-free), RMA/Service (brand DOA/repair), or scrap/write-off (Owner approval). Audit inspection evidence and every state transition.
+- In-House Technician is a distinct application role, as specified in Additional Owner Answers.
+
+### Transfers
+
+- Inventory Staff prepare transfers; the Sending Store Manager approves and dispatches. Dispatch creates a Stock Transfer Memo/Delivery Challan. Confirm E-Way Bill applicability and any threshold with the accountant/qualified adviser; do not hardcode a statutory rule from this note.
+- Dispatch moves stock to In-Transit, not destination sellable stock. Receiving Store Manager physically counts, inspects and confirms. Scan each tracked IMEI at dispatch and receipt; missing/mismatched IMEIs block completion.
+- Receiving Manager records exact missing/damaged quantities. Both managers investigate within 24 hours using available CCTV, runner/courier logs and tamper seals. Owner approves recovery, insurance claim or write-off; Accountant posts the resulting financial entry. Never silently adjust a discrepancy.
+- Inventory Staff is a distinct application role. Define RMA/Service and In-Transit stock locations before implementation.
+
+### Suppliers and Purchasing
+
+- Normal GRNs reference an approved PO. Direct GRN/Spot Purchase requires Manager/Owner override and supplier invoice attachment.
+- Supplier fields: legal/trade names, GSTIN, state/place of supply, PAN, billing/dispatch addresses, contact person, phone/email, bank account/IFSC/bank name, payment terms, and authorized-brand/distributor tag. Restrict and protect bank details.
+- Block over-delivery unless Owner approves a PO amendment. Short delivery records only received quantity and leaves the balance Backordered; Short-Close only after supplier confirms it will not be fulfilled.
+- Flag PO/invoice price mismatch. Auto-accept only when both the per-unit difference is <=₹2 and invoice total difference is <=₹10; otherwise Manager/Owner PIN approval is required before stock becomes sellable. Accountant confirms the ledger/accounting treatment.
+- Manager/Owner may cancel a zero-receipt PO with a reason. Partially received POs are Short-Closed, never deleted.
+- Never silently edit posted costs. Correct via Debit Note/Purchase Return or Accountant-approved Cost Adjustment Voucher with Owner sign-off and audit trail.
+- Reject GRNs with missing/zero unit cost. Phone cost is actual landed cost per IMEI; ordinary goods use moving weighted-average cost per branch. Accountant must define landed-cost components/allocation, rounding and revaluation entries.
+
+### Catalog and Inventory Controls
+
+- CSV is UTF-8 `.csv`, with mandatory validation preview, add/update by SKU, and row-level added/updated/error results. Import atomicity remains an explicit choice shown before execution under FR-03; it is not newly decided here. It never overwrites stock balances.
+- Columns: SKU/Item Code, Product Name, Brand, Category, Sub-Category, Barcode/EAN, HSN Code, GST Rate (%), IMEI Tracked (Yes/No), Unit of Measure, Purchase Cost (Excl. Tax), MRP, Selling Price, Branch Reorder Level, Status (Active/Inactive).
+- Reject duplicate SKU/barcode values in-file or in catalog, identifying rows. With stock/history, lock SKU, IMEI tracking, UOM, HSN and GST rate. CSV cannot deactivate/archive an item with stock.
+- Core categories: Smartphones & Feature Phones; Tablets, Laptops & Wearables; Audio & Smart Accessories; Chargers, Cables & Power Banks; Cases, Covers & Screen Protectors; Peripherals & Small Electronics.
+- Reorder levels are per branch/SKU. The initial seeded defaults and Owner override are specified in Additional Owner Answers.
+- Only Owner may soft-archive. Block while any branch has on-hand or in-transit stock, or an open PO for the item.
+
+### Billing, Recovery and Data Handling
+
+- Before live billing, Accountant signs off in writing on printed/PDF invoices from both branches: HSN, taxable amount, CGST/SGST vs IGST for interstate B2B, discounts/exchanges, customer GSTIN capture, branch GSTIN/address, IMEI lines, receipt terms and numbering. Owner requests `BR1/26-27/00001` / `BR2/26-27/00001` invoice series, `CN1`/`CN2` credit-note series and `TR1`/`TR2` transfer series. Confirm statutory format/length with Accountant/adviser.
+- Windows 10/11 Pro, SSD, at least 8 GB RAM and UPS targets: scan-to-cart <500 ms, invoice commit/print trigger <2.5 s, cold startup and daily Z-report <5 s. Validate on actual devices; production print/Z-report paths are not yet established.
+- Software/IT Vendor owns encrypted cloud snapshots every 15 minutes or faster. Store Manager checks backup status and the encrypted local Z-Close backup daily. RTO <2 hours during business hours; cloud RPO <=15 minutes; committed offline bills must have zero loss after reconnect. Test device-loss recovery for local committed data.
+- Managers escalate sync alerts immediately and may continue offline. IT/Software Support resolves technical conflicts within 2 hours; Inventory Lead confirms no pending sync queue at close. Store Manager performs daily IMEI and cash/UPI tender reconciliation; high-shrinkage accessories get weekly/monthly cycle counts; Owner and Accountant sign quarterly/annual physical audits.
+- Retain tax invoices, credit notes and IMEI warranty logs for the requested 8 years, subject to tax/privacy review. Marketing requires explicit opt-in; transactional bill/warranty messages are fulfillment. Send only through verified business domain/WhatsApp Business. Customer-list exports are Owner-only.
+- No raw customer PII or confidential supplier margins to public/consumer AI. Enterprise AI requires approved zero-retention/no-training terms. Only minimized/anonymized data may be considered after Owner/privacy review.
+
+### Additional Owner Answers (2026-12-01)
+
+These answers supersede earlier proposals in this document, including the three-role permission matrix, unlimited cashier discounts, previous reorder examples, and `A`/`B` invoice-series examples. Statutory/tax correctness and the offline invoice-numbering design still require professional sign-off.
+
+#### Role Permissions
+
+Branch assignments constrain every branch-level action. "No" means denied; the role grants are:
+
+| Role | View costs/margins | Edit catalog/prices | Create PO/receive GRN | Approve transfers | Adjust stock/write-off | Update returned IMEI | Void sales/approve returns | AI/bulk export |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Cashier | No | No | No | No | No | Scan only | Cart cancel only | No |
+| Technician | No | No | No | No | No | Quarantine triage | No | No |
+| Inventory Staff | No | No | Draft GRN only | Pick/pack only | No | No | No | No |
+| Inventory Lead | No | No | Yes, within PO | Yes | Capped cycle count | No | No | No |
+| Catalog Admin | No | Yes | No | No | No | No | No | No |
+| Store Manager | Assigned branch | No | Yes, including Spot GRN | Yes | Approve variances | Yes | Same-day void and returns | No |
+| Accountant | All | No | View/audit only | View only | Cost revaluation only | No | Audit Credit Notes | No |
+| Owner | All | Yes, including archive | Yes, full override | Yes | Yes, including write-offs | Yes | Yes, full override | Yes |
+
+Implement these as effective permissions (role defaults plus branch scope); Owner is the only role with customer bulk export. Cashier cart cancellation is pre-invoice and consumes no invoice number. Accountant PIN authorization is required for cost revaluation; Store Manager or Owner PIN is required for same-day voids and above-tolerance GRNs. Define Inventory Lead's numeric cycle-count cap before UAT.
+
+#### Branch Configuration and Numbering
+
+- Configure `BR1` as Branch 1 (Main/Flagship) and `BR2` as Branch 2 (Secondary). Keep `branch_code`, `display_name`, `legal_name`, `gstin`, `address`, and `state_code` as tenant configuration editable before UAT, not constants in application code.
+- Requested formats: tax invoice `BR1/26-27/00001` / `BR2/26-27/00001`; credit note `CN1/26-27/00001` / `CN2/26-27/00001`; transfer challan `TR1/26-27/00001` / `TR2/26-27/00001`; internal GRN `GRN1/26-27/0001` / `GRN2/26-27/0001`. Sequences are branch- and financial-year-specific, reset each April 1, non-editable, never reused after void, and intended to be gapless. Accountant/qualified adviser must verify statutory format/length before live documents.
+- Owner proposes offline-created bills to use temporary references, then map sequentially to official numbers on FIFO sync. This is a blocking invoice-design question: obtain Accountant approval for what is printed/issued offline and how the official number is assigned before changing the current immutable invoice-number behavior.
+
+#### Purchasing, Catalog and Stock
+
+- Price variance auto-accepts only if both absolute variance per unit is at most ₹2.00 and total invoice variance is at most ₹10.00. Log every variance to `purchase_price_variance`. Exceeding either cap sets GRN `PENDING_APPROVAL`; require Store Manager/Owner PIN before stock is sellable.
+- `branch_reorder_config` is keyed by `(branch_id, sku_id)`. Seed defaults: high-turn accessories 15 units; budget/mid-tier smartphones 4 units; flagship phones/tablets/laptops 1 unit, or 0 for order-on-demand SKUs. Owner can configure by branch/SKU.
+- Once `stock_on_hand > 0` or any transaction history exists, hard-lock `sku_code`, `is_imei_tracked`, `unit_of_measure`, `hsn_code`, and `gst_rate`. Change HSN/GST slab by archiving the old SKU after stock reaches zero and creating a new SKU.
+- Audit-log edits to product name, brand, category, subcategory, MRP, selling price, reorder level and barcode. Only Owner may archive (`status = ARCHIVED`); require on-hand, in-transit and open-PO quantities to be zero across all branches.
+
+#### Checkout, Authentication and Catalog Versioning
+
+- Confirm the 24-hour offline sign-in expiry from the last successful online authentication. If expired while offline, block new sign-ins but preserve all queued offline invoices for later sync. Store cached session credentials encrypted locally.
+- Payment tender is one of Cash, UPI or Card; no split tender in v1.0. UPI/Card transaction reference/UTR is optional.
+- Manual discounts are configurable by role: Cashier 0%; Store Manager up to 10% of line/bill value; Owner up to 100%. This supersedes the earlier unrestricted-discount decision.
+- Cashier may discard an unbilled cart without consuming a number. Invoice void is permitted only on the same calendar date before Day-End Z-Close, with Store Manager/Owner PIN and mandatory reason. Mark VOID, reverse stock/IMEI to available, and retire the number permanently. After day-end, no void: use Return + Credit Note.
+- Price changes apply immediately to newly created carts. Active/parked carts revalidate on resume/checkout and prompt on price change. Invoice lines snapshot selling price, cost at sale, HSN and GST. Append every price change to `catalog_price_history` with SKU, old/new MRP and selling price, actor and timestamp.
+- Customer WhatsApp is optional on a bill and retained with invoice records for the Owner-requested 8 years for transactional invoice/warranty/service fulfillment. `marketing_opt_in` defaults false and can be revoked independently. Confirm the retention period and consent/deletion treatment with privacy/tax advisers.
+
+#### Tax, Costing, Retention and AI Gates
+
+- Make tax formulas and legal text configurable for UAT. Calculate CGST+SGST when branch state matches place of supply and IGST otherwise; validate 15-character customer GSTIN on B2B bills and print IMEI under serialized lines. Prompt for E-Way Bill when invoice/transfer challan exceeds configurable threshold, default ₹50,000; accountant/adviser must verify applicability and threshold. Configure receipt footer per branch with the proposed 7-day policy.
+- Landed unit cost = base unit price - trade discount + proportional invoice-level freight/insurance, excluding recoverable GST input tax credit. Compute unit costs at `DECIMAL(12,4)`; round accounting totals to two decimals using HALF_UP; post fractional-paisa differences to a Rounding Adjustment account. Accountant signs off before use.
+- Owner requests soft-delete and cold-storage archival for financial, inventory, audit and customer-bill records for 8 years after financial-year close. Confirm statutory retention and reconcile this with append-only audit/ledger requirements before implementing deletion/archive behavior.
+- `ENABLE_AI_FEATURES=false` by default. Before any external enterprise AI request, redact customer names, phone/WhatsApp numbers, addresses, GSTINs and supplier names. Require approved zero-retention/no-training endpoints; no public AI with PII or confidential supplier margins.
+
+#### Hardware, Backup and Operations
+
+- Maintain a readiness registry for `counter_id`, `branch_id`, Windows build, CPU/RAM/SSD, UPS, scanner and printer models. On target Windows 10/11 Pro hardware: scan-to-cart under 500 ms; invoice commit/print trigger under 2.5 seconds; cold startup and daily Z-report under 5 seconds.
+- Automated encrypted cloud snapshots every 15 minutes or faster; generate an encrypted local backup at Day-End Z-Close. Verify cloud RPO <=15 minutes, RTO <2 hours and zero committed offline bill loss after reconnect.
+- Persist offline bills in an encrypted SQLite queue with temporary references; on FIFO sync map to official BR1/BR2 sequence. Keep this mapping blocked on the invoice-design sign-off above. Validate with a simulated network-disconnect and restore drill before launch.
 
 ## 1. Confirmed Context
 
@@ -13,61 +117,48 @@
 
 | Item | Branch A | Branch B | Status |
 | --- | --- | --- | --- |
-| Actual branch name / location | SAIRAJ MOBILE STORE & ELECTRONICS, Laxmi Tara Complex, Shop No. 1 & 2, Near Mayureshwar Ganesh Temple, Hinjewadi Rd., Dange Chowk, Thergaon, Pune 411033 (from the shop's paper bill, 2026-11-28) | Unknown | Same address as Branch A, per requester 2026-11-28 | Both branches share one GSTIN and address; invoice series `A` and `B` keep their numbers apart. |
-| Windows version, edition and update support | Unknown | Unknown | Record from each counter |
+| Actual branch name / location | BR1: Branch 1 (Main/Flagship); legal/display identity from shop bill | BR2: Branch 2 (Secondary); actual legal/display identity and address to be entered | BR1/BR2 mapping confirmed 2026-12-01 | Configure branch_code, display/legal name, GSTIN, address and state code per tenant. Accountant/adviser confirms statutory numbering format. |
+| Windows version, edition and update support | Expected Windows 10/11 Pro; exact build to record | Expected Windows 10/11 Pro; exact build to record | Verify supported edition/build on each counter |
 | CPU, RAM, free disk and architecture | Unknown | Unknown | Record from each counter |
 | Internet connection and typical outages | Unknown | Unknown | Discuss with staff |
 | UPS, backup destination and operator | Unknown | Unknown | Confirm before pilot |
 | Scanner and printer models / connection | Unknown | Unknown | Needed to test scanning: model, USB or Bluetooth, keyboard mode, Enter suffix, and whether products carry manufacturer barcodes or shop-printed labels |
 
-Branch A and Branch B are placeholders, not actual shop names. Record measurements and check Electron startup, memory and responsiveness against agreed targets on both counters; do not invent targets before discovery.
+Branch A and Branch B are placeholders, not actual shop names. Record measurements on both counters and validate them against the provisional performance targets in Owner Answers; those targets have not yet passed hardware testing.
 
 ## 3. Role and Approval Matrix
 
-`Proposed` means drawn from existing planning assumptions and requires owner approval; `Decide` means no policy has been agreed. Access always remains limited by assigned branch and explicit effective permission. Do not enable a `Decide` action by default.
-
-| Action | Owner | Manager | Cashier | Confirmation needed |
-| --- | --- | --- | --- | --- |
-| View branch inventory | Both branches, proposed | Assigned branches, proposed | Assigned branch, proposed | Confirm scope and cost visibility |
-| Manage users and registered devices | Proposed | No by default | No by default | Confirm who can revoke or restore access |
-| Create/edit product and price | Proposed | Decide | No by default | Confirm approval and price-change timing |
-| Create purchase order / receive stock | Proposed | Decide | No by default | Confirm direct receiving and supplier workflows |
-| Make sale | Proposed | Decide | Assigned branch, proposed | Payment methods decided (§7); void policy still open |
-| Apply discount | Decided (§7) | Decided (§7) | Decided (§7) | Superseded 2026-11-28: any role that can sell, any amount, always recorded |
-| Process return / refund | Decide | Decide | Decide | Set limits, conditions and branch rules |
-| Adjust stock | Proposed | Decide | No by default | Set reasons, approvals and audit review |
-| Dispatch / receive transfer | Proposed | Decide | No by default | Confirm roles and discrepancy resolution |
-| View reports / export | Decide | Decide | Decide | Confirm cost and personal-data access |
-| Use AI on authorized data | Decide | Decide | Decide | Confirm branch scope and approved inputs |
+The role matrix under Additional Owner Answers is authoritative and supersedes the earlier three-role/proposed-permission table. All actions are branch-scoped unless the matrix explicitly grants cross-branch visibility. The remaining role-related configuration is the Inventory Lead cycle-count cap; statutory and accounting approval gates are listed in the owner answers.
 
 ## 4. Workflow Questions
 
-1. Can an item be returned at a branch other than the original sale branch? If yes, how is the original sale found offline, which counter records the return, and how are cumulative return limits enforced while branches are disconnected? This requires an explicit design decision before implementation.
-2. Which payment methods and split payments are accepted? Who may cancel a sale, change a price, give a discount or issue a refund, and under what limits?
-3. Are serial numbers or IMEIs required for each product type? How are warranty, damaged returns and supplier returns handled?
-4. Must receiving always reference a purchase order? How are over-deliveries, shortages, cost changes and product variants approved?
-5. Who dispatches and receives transfers? How are missing or damaged units investigated and resolved?
-6. What reports, valuation method, opening balances and import fields does the shop require? Ask for sanitized sample product, order and receipt data; never commit customer or payment information.
+1. Return window, branch, approval and IMEI disposition are defined. Qualified-adviser review of customer wording and statutory/tax treatment remains required.
+2. Payment tenders, discount caps, cart cancellation, void window and price revalidation are defined. Confirm that configurable role caps and settings are included in UAT.
+3. IMEI workflow and phone disposition are defined; confirm whether any non-phone products also require serial tracking.
+4. PO/GRN variance caps and reorder defaults are defined. Accountant must approve landed-cost accounting, rounding and the adjustment account; supplier invoice attachment mechanism must be implemented.
+5. Transfer roles and discrepancy handling are defined. Accountant/adviser must verify E-Way Bill applicability/threshold and statutory numbering, including offline document issuance.
+6. Catalog fields, hard locks, categories and branch reorder defaults are defined. Prepare and approve sanitized opening-balance import data.
 
 ## 5. Offline and Recovery Decisions
 
 | Decision | Status | Why it matters |
 | --- | --- | --- |
-| Offline session duration and renewal | Proposed 2026-11-28: 24 hours after last online sign-in (owner sign-off pending) | An expired cached authorization blocks protected work until online renewal. |
-| Sync-error owner and escalation | Decided 2026-11-29: the owner is alerted by email and may resolve every sync issue (§7) | Rejected operations must remain visible and be reconciled without silent loss. |
+| Offline session duration and renewal | Confirmed 2026-12-01: 24 hours from last successful online authentication | Expired offline sessions block new sign-ins while preserving queued invoices for reconnect. |
+| Sync-error owner and escalation | Owner answers 2026-12-01: Managers escalate immediately and may continue offline; IT/Software Support resolves technical conflicts within 2h; Inventory Lead confirms empty queue at close | Rejected operations remain visible; financial resolution follows the designated Owner/Accountant approval path. |
 | Transfer before dispatch is synced | Defined boundary | Destination must wait until it has the dispatch; staff procedure and messaging still need agreement. |
-| Offline cross-branch returns | Unknown | Global remaining returnable quantity cannot be safely assumed while branches are disconnected. |
-| Backup frequency, location and restore owner | Unknown | Defines actual recovery point after local device failure. |
-| Recovery time and data-loss tolerance | Unknown | Needed to choose backup cadence and pilot exit targets. |
-| Catalog and price update timing | Unknown | Counters need a defined version boundary; finalized sales retain original prices. |
+| Offline cross-branch returns | Closed: returns only at original branch | As specified in Owner Answers; no cross-branch offline return flow is permitted. |
+| Backup frequency, location and restore owner | IT Vendor owns encrypted cloud snapshots every 15 minutes or faster; Manager checks encrypted local Z-Close backup daily | Test backup health and restoration. |
+| Recovery time and data-loss tolerance | Owner targets: RTO <2h; cloud RPO <=15m; zero loss of committed offline bills after reconnect | Demonstrate with recovery drills, including device-loss handling for locally committed data. |
+| Catalog and price update timing | Confirmed 2026-12-01: new carts use latest price; active/parked carts prompt after revalidation | Invoice snapshots remain immutable; all price edits are audited. |
 
 ## 6. AI, Compliance and Signoff
 
-Confirm which users may ask business questions, view anomaly alerts and approve AI product drafts. Choose provider, region, costs, privacy terms and retention before sending real data. Consult qualified advisers about privacy and billing requirements before production use; the current scope does not provide GST-compliant invoices.
+AI tools and bulk export are Owner-only under the new permission matrix. No public-AI use of customer PII/confidential margins; enterprise endpoints require approved zero-retention/no-training terms and PII redaction. GST/tax formulas and legal text require Accountant/adviser sign-off before live billing.
 
 Record each final decision with owner, date, rationale and any change to the [PRD](PRD.md), [software requirements](SOFTWARE_REQUIREMENTS.md), [architecture](ARCHITECTURE.md) and [tests](TEST_AND_ACCEPTANCE.md). Do not use this checklist as evidence that a policy has been approved.
 
 ## 7. Recorded Decisions
+The entries below are historical. The 2026-12-01 Owner Answers supersede conflicts, including the printed no-return wording, return workflow, branch document-series request, transfer approvals and recovery targets. Tax/legal/accounting verification remains open where explicitly stated.
 
 | Date | Decision | Source | Effect |
 | --- | --- | --- | --- |

@@ -119,7 +119,7 @@ export function addProduct(database: DatabaseSync, actor: Actor, product: NewPro
     }
     if (device.branch_code === null) throw new Error('Counter has no branch code');
     if (barcode && database.prepare('SELECT 1 FROM product_barcodes WHERE code = ?').get(barcode)) throw new Error('This barcode already belongs to another product');
-    if (!can(actor, 'stock.receive', String(device.branch_id), now) && product.openingQuantity > 0) throw new Error('Not allowed to add stock');
+    if (!can(actor, 'purchase.grn.spot', String(device.branch_id), now) && product.openingQuantity > 0) throw new Error('Not allowed to add opening stock');
     const prefix = `${String(device.branch_code)}-`;
     const last = database.prepare("SELECT max(CAST(substr(sku, ?) AS INTEGER)) AS n FROM products WHERE sku GLOB ? || '[0-9]*'").get(prefix.length + 1, prefix);
     // After a restore (D3) the server may hold product numbers this counter no longer has: never reuse them.
@@ -180,7 +180,7 @@ export function receiveStock(database: DatabaseSync, actor: Actor, receipt: Stoc
   if (reference && reference.length > 60) throw new Error('Reference is too long');
   const requestKey = JSON.stringify([lines.map(line => [line.sku, line.quantity, line.unitCostPaise, line.units ?? null]), reference]);
 
-  return operate(database, actor, 'stock.receive', now, 'stock.received', (device, createdAt) => {
+  return operate(database, actor, 'purchase.grn.spot', now, 'stock.received', (device, createdAt) => {
     const previous = database.prepare('SELECT request_key FROM receipts WHERE id = ?').get(receipt.requestId);
     if (previous) {
       if (previous.request_key !== requestKey) throw new Error('This receipt was already saved with different details');
@@ -256,7 +256,7 @@ export function adjustStock(database: DatabaseSync, actor: Actor, adjustment: St
 /** Owner-only stock value at weighted average cost. Products whose cost was never entered are listed with a null value. */
 export function stockValue(database: DatabaseSync, actor: Actor, now = Date.now()) {
   const device = database.prepare('SELECT branch_id FROM devices').get();
-  if (!device || !can(actor, 'stock.value', String(device.branch_id), now)) throw new Error('Only the owner can see stock value');
+  if (!device || !can(actor, 'stock.value', String(device.branch_id), now)) throw new Error('Not authorized to view stock value');
   const items = database.prepare(`SELECT p.sku, p.name, i.quantity, i.stock_value_paise FROM inventory i JOIN products p ON p.sku = i.sku
     WHERE i.branch_id = ? AND i.quantity > 0 ORDER BY p.name`).all(String(device.branch_id)).map(row => ({
     sku: String(row.sku), name: String(row.name), quantity: Number(row.quantity),
@@ -308,6 +308,13 @@ export function editProduct(database: DatabaseSync, actor: Actor, edit: ProductE
       serialTracked: Number(product.serial_tracked) === 1, imeisPerUnit: product.imeis_per_unit === null ? null : Number(product.imeis_per_unit),
     };
     const after = { name, pricePaise: edit.pricePaise, gstRateBp: edit.gstRateBp, hsnCode: edit.hsnCode, serialTracked: edit.serialTracked, imeisPerUnit };
+    const hasTransactionHistory = Number(database.prepare(`SELECT
+      EXISTS (SELECT 1 FROM movements WHERE sku = ?) OR
+      EXISTS (SELECT 1 FROM sale_lines WHERE sku = ?) OR
+      EXISTS (SELECT 1 FROM purchase_receipt_lines WHERE sku = ?) AS has_history`).get(edit.sku, edit.sku, edit.sku)!.has_history) === 1;
+    if (hasTransactionHistory && (before.hsnCode !== after.hsnCode || before.gstRateBp !== after.gstRateBp || before.serialTracked !== after.serialTracked || before.imeisPerUnit !== after.imeisPerUnit)) {
+      throw new Error('SKU, IMEI tracking, HSN and GST rate are locked after transaction history');
+    }
     if (before.serialTracked !== after.serialTracked || before.imeisPerUnit !== after.imeisPerUnit) {
       // Switching tracking only at zero stock keeps the two costing methods from mixing on one product.
       const stock = database.prepare('SELECT coalesce(sum(quantity), 0) AS n FROM inventory WHERE sku = ?').get(edit.sku)!.n;

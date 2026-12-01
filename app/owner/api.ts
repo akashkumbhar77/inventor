@@ -27,7 +27,7 @@ export interface Issue {
   createdAt: string;
 }
 
-export type StaffRole = 'owner' | 'manager' | 'cashier';
+export type StaffRole = 'owner' | 'manager' | 'cashier' | 'technician' | 'inventory_staff' | 'inventory_lead' | 'catalog_admin' | 'accountant';
 export interface StaffMember {
   id: string;
   name: string;

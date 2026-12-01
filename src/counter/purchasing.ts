@@ -51,7 +51,7 @@ export function createPurchaseOrder(database: DatabaseSync, actor: Actor, reques
   try {
     const counter = device(database);
     const branchId = String(counter.branch_id);
-    if (!can(actor, 'stock.receive', branchId, now)) throw new Error('Not authorized to create purchase orders');
+    if (!can(actor, 'purchase.po.create', branchId, now)) throw new Error('Not authorized to create purchase orders');
 
     const previous = database.prepare('SELECT id, request_key FROM purchase_orders WHERE id = ?').get(request.requestId);
     if (previous) {

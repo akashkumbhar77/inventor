@@ -14,10 +14,18 @@ export type SaleInput = Omit<SaleRequest, 'branchId'>;
 export type CounterShop = ShopProfile & { testMode: boolean; emailEnabled: boolean; provisioned: boolean; branchId: 'branch-a' | 'branch-b' | null };
 export interface Capabilities {
   canManageStock: boolean;
+  canReceiveSpot: boolean;
+  canReceivePurchase: boolean;
+  canCreatePurchaseOrder: boolean;
+  canViewPurchaseOrders: boolean;
+  canRecordReturn: boolean;
+  canManageTransfers: boolean;
+  canViewTransfers: boolean;
   canSell: boolean;
   canAdjust: boolean;
   canSeeValue: boolean;
   canManageDevices: boolean;
+  discountLimitBasisPoints: number;
 }
 export type CounterSyncStatus = SyncStatus & { deviceId: string | null; server: string | null; signedInUserId: string | null };
 

@@ -8,7 +8,7 @@ import { counterApi } from './api.js';
 const gstBasisPoints = (text: string): number | null => (/^\s*0+(\.0*)?\s*%?\s*$/.test(text) ? 0 : parsePercentToBasisPoints(text));
 
 /** Owner adds a product. The barcode is optional: products without one are found by name. */
-export function ProductForm({ initialBarcode = '', onSaved, onCancel }: { initialBarcode?: string; onSaved: (sku: string) => void; onCancel?: () => void }) {
+export function ProductForm({ initialBarcode = '', allowOpeningStock, onSaved, onCancel }: { initialBarcode?: string; allowOpeningStock: boolean; onSaved: (sku: string) => void; onCancel?: () => void }) {
   // One request ID per form, reused on retry, so a double click cannot create the product twice.
   const [requestId] = useState(() => crypto.randomUUID());
   const [name, setName] = useState('');
@@ -35,7 +35,7 @@ export function ProductForm({ initialBarcode = '', onSaved, onCancel }: { initia
 
   const pricePaise = parseRupeesToPaise(price);
   const gstRateBp = gstBasisPoints(gst);
-  const openingQuantity = quantity.trim() === '' ? 0 : /^\d{1,5}$/.test(quantity.trim()) ? Number(quantity) : null;
+  const openingQuantity = !allowOpeningStock || quantity.trim() === '' ? 0 : /^\d{1,5}$/.test(quantity.trim()) ? Number(quantity) : null;
   const barcodeCheck = barcode.trim() ? validateBarcode(barcode) : null;
   const barcodeError = barcodeCheck && 'error' in barcodeCheck ? barcodeCheck.error : '';
   const costPaise = /^\s*0+(\.0*)?\s*$/.test(cost) ? 0 : parseRupeesToPaise(cost);
@@ -76,7 +76,7 @@ export function ProductForm({ initialBarcode = '', onSaved, onCancel }: { initia
           {/* The scanner ends with Enter; keep it from submitting the form. */}
           <input value={barcode} maxLength={32} aria-invalid={barcodeError !== ''} onChange={e => setBarcode(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }} />
         </label>
-        {!tracked && <label className="field">Opening stock<input inputMode="numeric" value={quantity} data-scan-capture="product:qty" placeholder="0" aria-invalid={openingQuantity === null} onChange={e => setQuantity(e.target.value)} /></label>}
+        {!tracked && allowOpeningStock && <label className="field">Opening stock<input inputMode="numeric" value={quantity} data-scan-capture="product:qty" placeholder="0" aria-invalid={openingQuantity === null} onChange={e => setQuantity(e.target.value)} /></label>}
         {needsCost && <label className="field">Purchase cost before GST ₹<input inputMode="decimal" value={cost} data-scan-capture="product:cost" aria-invalid={cost !== '' && costPaise === null} onChange={e => setCost(e.target.value)} /></label>}
       </div>
       <label className="check"><input type="checkbox" checked={tracked} onChange={e => setTracked(e.target.checked)} />

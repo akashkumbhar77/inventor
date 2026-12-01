@@ -101,7 +101,7 @@ function ReceivePanel({ catalog, reload, onUnknownBarcode }: { catalog: CatalogI
     const quantity = line.item.serialTracked ? (phonesOk ? phones.length : 0) : /^\d{1,5}$/.test(line.quantity) ? Number(line.quantity) : 0;
     return { line, cost, phones, quantity, ok: cost !== null && quantity > 0 && phonesOk };
   });
-  const ready = parsed.length > 0 && parsed.every(entry => entry.ok);
+  const ready = parsed.length > 0 && parsed.every(entry => entry.ok) && reference.trim().length > 0;
 
   const receive = async () => {
     if (!ready || busy) return;
@@ -159,7 +159,7 @@ function ReceivePanel({ catalog, reload, onUnknownBarcode }: { catalog: CatalogI
           )}
         </div>
       ))}
-      <label className="field">Supplier bill no. (optional)<input value={reference} maxLength={60} onChange={e => setReference(e.target.value)} /></label>
+      <label className="field">Supplier invoice reference<input value={reference} maxLength={60} onChange={e => setReference(e.target.value)} required /></label>
       {error && <p className="counter-error" role="alert">{error}</p>}
       {message && <p className="notice" role="status">{message}</p>}
       <button type="button" className="big-button primary" disabled={!ready || busy} onClick={() => void receive()}>{busy ? 'Saving…' : 'Receive stock'}</button>
@@ -167,7 +167,7 @@ function ReceivePanel({ catalog, reload, onUnknownBarcode }: { catalog: CatalogI
   );
 }
 
-function OperationsPanel({ catalog, reload, branchId }: { catalog: CatalogItem[]; reload: () => void; branchId: 'branch-a' | 'branch-b' | null }) {
+function OperationsPanel({ catalog, reload, branchId, caps }: { catalog: CatalogItem[]; reload: () => void; branchId: 'branch-a' | 'branch-b' | null; caps: Capabilities }) {
   const [tab, setTab] = useState<'return' | 'transfer' | 'purchase' | 'csv'>('return');
   const [bills, setBills] = useState<Awaited<ReturnType<typeof counterApi.recentBills>>>([]);
   const [billId, setBillId] = useState('');
@@ -194,11 +194,19 @@ function OperationsPanel({ catalog, reload, branchId }: { catalog: CatalogItem[]
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  const availableTabs: ('return' | 'transfer' | 'purchase' | 'csv')[] = [
+    ...(caps.canRecordReturn ? ['return' as const] : []),
+    ...(caps.canManageTransfers || caps.canViewTransfers ? ['transfer' as const] : []),
+    ...(caps.canCreatePurchaseOrder || caps.canReceivePurchase || caps.canViewPurchaseOrders ? ['purchase' as const] : []),
+    ...(caps.canManageStock ? ['csv' as const] : []),
+  ];
+  const activeTab = availableTabs.includes(tab) ? tab : availableTabs[0];
+
   const load = useCallback(() => {
-    void counterApi.recentBills().then(setBills);
-    void counterApi.listTransfers().then(setTransfers);
-    void counterApi.listPurchaseOrders().then(setPurchaseOrders);
-  }, []);
+    if (caps.canRecordReturn) void counterApi.recentBills().then(setBills);
+    if (caps.canManageTransfers || caps.canViewTransfers) void counterApi.listTransfers().then(setTransfers);
+    if (caps.canViewPurchaseOrders) void counterApi.listPurchaseOrders().then(setPurchaseOrders);
+  }, [caps.canManageTransfers, caps.canRecordReturn, caps.canViewPurchaseOrders, caps.canViewTransfers]);
   useEffect(load, [load]);
 
   const chooseBill = async (saleId: string) => {
@@ -280,8 +288,8 @@ function OperationsPanel({ catalog, reload, branchId }: { catalog: CatalogItem[]
     <section className="stock-panel" aria-label="Operations">
       <h2>Operations</h2>
       <div className="stock-tabs" role="tablist" aria-label="Operations">
-        {(['return', 'transfer', 'purchase', 'csv'] as const).map(item => (
-          <button key={item} type="button" role="tab" aria-selected={tab === item} onClick={() => { setTab(item); setError(''); setMessage(''); }}>
+        {availableTabs.map(item => (
+          <button key={item} type="button" role="tab" aria-selected={activeTab === item} onClick={() => { setTab(item); setError(''); setMessage(''); }}>
             {item === 'return' ? 'Returns' : item === 'transfer' ? 'Transfers' : item === 'purchase' ? 'Purchasing' : 'Catalog CSV'}
           </button>
         ))}
@@ -289,7 +297,7 @@ function OperationsPanel({ catalog, reload, branchId }: { catalog: CatalogItem[]
       {message && <p className="notice" role="status">{message}</p>}
       {error && <p className="counter-error" role="alert">{error}</p>}
 
-      {tab === 'return' && (
+      {activeTab === 'return' && (
         <div className="operation-block">
           <label className="field">Original bill<select value={billId} onChange={e => void chooseBill(e.target.value)}>
             <option value="">Choose a bill</option>{bills.map(bill => <option key={bill.saleId} value={bill.saleId}>{bill.invoiceNumber} · ₹{(bill.totalPaise / 100).toFixed(2)}</option>)}</select></label>
@@ -302,28 +310,32 @@ function OperationsPanel({ catalog, reload, branchId }: { catalog: CatalogItem[]
         </div>
       )}
 
-      {tab === 'transfer' && (
+      {activeTab === 'transfer' && (
         <div className="operation-block">
-          <label className="field">Product<select value={transferSku} onChange={e => setTransferSku(e.target.value)}><option value="">Choose product</option>{catalog.map(item => <option key={item.sku} value={item.sku}>{item.name} · {item.stock} in stock</option>)}</select></label>
-          <label className="field">Destination<select value={transferDestination} onChange={e => setTransferDestination(e.target.value as 'branch-a' | 'branch-b')}><option value="branch-b">Branch B</option><option value="branch-a">Branch A</option></select></label>
-          <label className="field">Quantity<input type="number" min={1} value={transferQuantity} onChange={e => setTransferQuantity(e.target.value)} /></label>
-          <button type="button" className="big-button primary" disabled={busy || !transferSku} onClick={() => void dispatch()}>{busy ? 'Saving…' : 'Dispatch transfer'}</button>
-          {transfers.length > 0 && <ul className="operation-list">{transfers.map(item => <li key={item.transferId}><strong>{item.transferId.slice(0, 8)}</strong> · {item.sku} · {item.quantity} · {item.status}{item.status === 'dispatched' && branchId === item.destinationBranchId && <><label className="field">Accepted quantity<input type="number" min={0} max={item.quantity} value={acceptedTransfers[item.transferId] ?? String(item.quantity)} onChange={e => setAcceptedTransfers(current => ({ ...current, [item.transferId]: e.target.value }))} /></label><button type="button" className="link-button" onClick={() => void receiveTransfer(item.transferId, Number(acceptedTransfers[item.transferId] ?? item.quantity))}>Receive</button></>}</li>)}</ul>}
+          {caps.canManageTransfers && <>
+            <label className="field">Product<select value={transferSku} onChange={e => setTransferSku(e.target.value)}><option value="">Choose product</option>{catalog.map(item => <option key={item.sku} value={item.sku}>{item.name} · {item.stock} in stock</option>)}</select></label>
+            <label className="field">Destination<select value={transferDestination} onChange={e => setTransferDestination(e.target.value as 'branch-a' | 'branch-b')}><option value="branch-b">Branch B</option><option value="branch-a">Branch A</option></select></label>
+            <label className="field">Quantity<input type="number" min={1} value={transferQuantity} onChange={e => setTransferQuantity(e.target.value)} /></label>
+            <button type="button" className="big-button primary" disabled={busy || !transferSku} onClick={() => void dispatch()}>{busy ? 'Saving…' : 'Dispatch transfer'}</button>
+          </>}
+          {transfers.length > 0 && <ul className="operation-list">{transfers.map(item => <li key={item.transferId}><strong>{item.transferId.slice(0, 8)}</strong> · {item.sku} · {item.quantity} · {item.status}{caps.canManageTransfers && item.status === 'dispatched' && branchId === item.destinationBranchId && <><label className="field">Accepted quantity<input type="number" min={0} max={item.quantity} value={acceptedTransfers[item.transferId] ?? String(item.quantity)} onChange={e => setAcceptedTransfers(current => ({ ...current, [item.transferId]: e.target.value }))} /></label><button type="button" className="link-button" onClick={() => void receiveTransfer(item.transferId, Number(acceptedTransfers[item.transferId] ?? item.quantity))}>Receive</button></>}</li>)}</ul>}
         </div>
       )}
 
-      {tab === 'purchase' && (
+      {activeTab === 'purchase' && (
         <div className="operation-block">
-          <label className="field">Supplier<input value={supplier} maxLength={120} onChange={e => setSupplier(e.target.value)} /></label>
-          <label className="field">Reference<input value={reference} maxLength={60} onChange={e => setReference(e.target.value)} /></label>
-          {poLines.map((line, index) => <div className="receive-line" key={index}><select aria-label={`PO product ${index + 1}`} value={line.sku} onChange={e => setPoLines(current => current.map((item, i) => i === index ? { ...item, sku: e.target.value } : item))}><option value="">Choose product</option>{catalog.map(item => <option key={item.sku} value={item.sku}>{item.name}</option>)}</select><input aria-label={`PO quantity ${index + 1}`} type="number" min={1} value={line.quantity} onChange={e => setPoLines(current => current.map((item, i) => i === index ? { ...item, quantity: e.target.value } : item))} /><input aria-label={`PO cost ${index + 1}`} inputMode="decimal" value={line.cost} onChange={e => setPoLines(current => current.map((item, i) => i === index ? { ...item, cost: e.target.value } : item))} /></div>)}
-          <button type="button" className="link-button" onClick={() => setPoLines(current => [...current, { sku: '', quantity: '1', cost: '' }])}>Add PO line</button>
-          <button type="button" className="big-button primary" disabled={busy || !supplier.trim() || !poLines.length} onClick={() => void createPO()}>{busy ? 'Saving…' : 'Create purchase order'}</button>
-          {purchaseOrders.map(order => <div className="receive-line" key={order.purchaseOrderId}><strong>{order.supplierName}</strong>{order.lines.map(line => <div key={line.sku}>{line.sku}: {line.receivedQuantity} of {line.orderedQuantity}{order.branchId === branchId && line.receivedQuantity < line.orderedQuantity && <button type="button" className="link-button" onClick={() => void receivePO(order.purchaseOrderId, line.sku, line.orderedQuantity - line.receivedQuantity, line.unitCostPaise)}>Receive remaining</button>}</div>)}</div>)}
+          {caps.canCreatePurchaseOrder && <>
+            <label className="field">Supplier<input value={supplier} maxLength={120} onChange={e => setSupplier(e.target.value)} /></label>
+            <label className="field">Reference<input value={reference} maxLength={60} onChange={e => setReference(e.target.value)} /></label>
+            {poLines.map((line, index) => <div className="receive-line" key={index}><select aria-label={`PO product ${index + 1}`} value={line.sku} onChange={e => setPoLines(current => current.map((item, i) => i === index ? { ...item, sku: e.target.value } : item))}><option value="">Choose product</option>{catalog.map(item => <option key={item.sku} value={item.sku}>{item.name}</option>)}</select><input aria-label={`PO quantity ${index + 1}`} type="number" min={1} value={line.quantity} onChange={e => setPoLines(current => current.map((item, i) => i === index ? { ...item, quantity: e.target.value } : item))} /><input aria-label={`PO cost ${index + 1}`} inputMode="decimal" value={line.cost} onChange={e => setPoLines(current => current.map((item, i) => i === index ? { ...item, cost: e.target.value } : item))} /></div>)}
+            <button type="button" className="link-button" onClick={() => setPoLines(current => [...current, { sku: '', quantity: '1', cost: '' }])}>Add PO line</button>
+            <button type="button" className="big-button primary" disabled={busy || !supplier.trim() || !poLines.length} onClick={() => void createPO()}>{busy ? 'Saving…' : 'Create purchase order'}</button>
+          </>}
+          {caps.canViewPurchaseOrders && purchaseOrders.map(order => <div className="receive-line" key={order.purchaseOrderId}><strong>{order.supplierName}</strong>{order.lines.map(line => <div key={line.sku}>{line.sku}: {line.receivedQuantity} of {line.orderedQuantity}{caps.canReceivePurchase && order.branchId === branchId && line.receivedQuantity < line.orderedQuantity && <button type="button" className="link-button" onClick={() => void receivePO(order.purchaseOrderId, line.sku, line.orderedQuantity - line.receivedQuantity, line.unitCostPaise)}>Receive remaining</button>}</div>)}</div>)}
         </div>
       )}
 
-      {tab === 'csv' && (
+      {activeTab === 'csv' && (
         <div className="operation-block">
           <label className="field">CSV text<textarea value={csvText} maxLength={5_000_000} onChange={e => setCsvText(e.target.value)} /></label>
           <button type="button" className="big-button" disabled={!csvText.trim()} onClick={() => void counterApi.previewProductCsv(csvText).then(setCsvPreview, e => setError((e as Error).message))}>Preview</button>
@@ -597,6 +609,8 @@ export function StockScreen({ caps, branchId }: { caps: Capabilities; branchId: 
   const formRef = useRef<HTMLElement>(null);
   const [testing, setTesting] = useState(false);
   const closeTest = useCallback(() => setTesting(false), []);
+  const canUseOperations = caps.canRecordReturn || caps.canManageTransfers || caps.canViewTransfers || caps.canCreatePurchaseOrder
+    || caps.canReceivePurchase || caps.canViewPurchaseOrders || caps.canManageStock;
 
   const reload = () => {
     setVersion(current => current + 1);
@@ -607,10 +621,10 @@ export function StockScreen({ caps, branchId }: { caps: Capabilities; branchId: 
   if (testing) return <main className="stock-screen"><ScannerTest catalog={catalog} onClose={closeTest} /></main>;
   return (
     <main className="stock-screen">
-      {caps.canManageStock && <button type="button" className="big-button scanner-button" onClick={() => setTesting(true)}>Test scanner</button>}
+      {(caps.canManageStock || caps.canReceiveSpot) && <button type="button" className="big-button scanner-button" onClick={() => setTesting(true)}>Test scanner</button>}
       <div className="stock-column">
-        {caps.canManageStock && <OperationsPanel catalog={catalog} reload={reload} branchId={branchId} />}
-        {caps.canManageStock && <ReceivePanel catalog={catalog} reload={reload} onUnknownBarcode={code => {
+        {canUseOperations && <OperationsPanel catalog={catalog} reload={reload} branchId={branchId} caps={caps} />}
+        {caps.canReceiveSpot && <ReceivePanel catalog={catalog} reload={reload} onUnknownBarcode={code => {
           // Unknown box: start the Add product form with this barcode filled in.
           setPrefill(code); setFormKey(key => key + 1);
           setMessage(`Barcode ${code} is new. Fill in the product; it is ready with this barcode.`);
@@ -622,7 +636,7 @@ export function StockScreen({ caps, branchId }: { caps: Capabilities; branchId: 
         {caps.canManageStock && (
           <section className="stock-panel" ref={formRef}>
             {message && <p className="notice" role="status">{message}</p>}
-            <ProductForm key={formKey} initialBarcode={prefill} onSaved={sku => {
+            <ProductForm key={formKey} initialBarcode={prefill} allowOpeningStock={caps.canReceiveSpot} onSaved={sku => {
               setPrefill(''); setMessage(`Product ${sku} added.`); setFormKey(key => key + 1); reload();
             }} />
           </section>

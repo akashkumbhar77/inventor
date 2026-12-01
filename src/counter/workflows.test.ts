@@ -11,6 +11,8 @@ import { previewProductCsv, importProductCsv } from './catalog-csv.js';
 const NOW = Date.parse('2026-11-29T10:00:00Z');
 const owner: Actor = { userId: 'owner', grants: [{ branchId: 'branch-a', role: 'owner' }, { branchId: 'branch-b', role: 'owner' }], authenticatedAt: NOW - 60_000 };
 const manager: Actor = { userId: 'manager', grants: [{ branchId: 'branch-a', role: 'manager' }, { branchId: 'branch-b', role: 'manager' }], authenticatedAt: NOW - 60_000 };
+const inventoryLead: Actor = { userId: 'inventory-lead', grants: [{ branchId: 'branch-a', role: 'inventory_lead' }], authenticatedAt: NOW - 60_000 };
+const inventoryStaff: Actor = { userId: 'inventory-staff', grants: [{ branchId: 'branch-a', role: 'inventory_staff' }], authenticatedAt: NOW - 60_000 };
 const cashier: Actor = { userId: 'cashier', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 };
 const open: DatabaseSync[] = [];
 
@@ -41,19 +43,19 @@ describe('production returns', () => {
     const database = seeded();
     const sale = sell(database);
 
-    const returned = recordReturn(database, cashier, {
+    const returned = recordReturn(database, manager, {
       requestId: 'return-1', checkoutId: 'checkout-1',
       lines: [{ sku: 'A-000001', quantity: 2, resaleable: true }],
     }, NOW);
 
-    expect(recordReturn(database, cashier, {
+    expect(recordReturn(database, manager, {
       requestId: 'return-1', checkoutId: 'checkout-1',
       lines: [{ sku: 'A-000001', quantity: 2, resaleable: true }],
     }, NOW)).toEqual(returned);
     expect(database.prepare('SELECT quantity FROM inventory WHERE branch_id = ? AND sku = ?').get('branch-a', 'A-000001')).toEqual({ quantity: 10 });
     expect(database.prepare("SELECT count(*) AS n FROM outbox WHERE type = 'sale.returned'").get()).toEqual({ n: 1 });
     database.prepare("UPDATE devices SET branch_id = 'branch-b'").run();
-    expect(() => recordReturn(database, { ...cashier, grants: [{ branchId: 'branch-b', role: 'cashier' }] }, {
+    expect(() => recordReturn(database, { ...manager, grants: [{ branchId: 'branch-b', role: 'manager' }] }, {
       requestId: 'return-1', checkoutId: 'checkout-1', lines: [{ sku: 'A-000001', quantity: 2, resaleable: true }],
     }, NOW)).toThrow('different details');
   });
@@ -62,7 +64,7 @@ describe('production returns', () => {
     const database = seeded();
     sell(database, 2);
 
-    const returned = recordReturn(database, cashier, {
+    const returned = recordReturn(database, manager, {
       requestId: 'return-mixed', checkoutId: 'checkout-1',
       lines: [{ sku: 'A-000001', quantity: 1, resaleable: true }, { sku: 'A-000001', quantity: 1, resaleable: false }],
     }, NOW);
@@ -78,16 +80,17 @@ describe('production returns', () => {
     const database = seeded();
     sell(database);
 
-    expect(() => recordReturn(database, cashier, {
+    expect(() => recordReturn(database, manager, {
       requestId: 'return-2', checkoutId: 'checkout-1',
       lines: [{ sku: 'A-000001', quantity: 3, resaleable: true }],
     }, NOW)).toThrow('remaining');
 
-    const wrongBranch = { ...cashier, grants: [{ branchId: 'branch-b', role: 'cashier' as const }] };
+    database.prepare("UPDATE devices SET branch_id = 'branch-b'").run();
+    const wrongBranch = { ...manager, grants: [{ branchId: 'branch-b', role: 'manager' as const }] };
     expect(() => recordReturn(database, wrongBranch, {
       requestId: 'return-3', checkoutId: 'checkout-1',
       lines: [{ sku: 'A-000001', quantity: 1, resaleable: true }],
-    }, NOW)).toThrow('Not authorized');
+    }, NOW)).toThrow('only at the branch');
   });
 });
 
@@ -120,6 +123,27 @@ describe('production transfers', () => {
 });
 
 describe('production purchasing', () => {
+  it('separates PO authoring from PO-bounded receiving', () => {
+    const database = seeded();
+    const order = createPurchaseOrder(database, manager, {
+      requestId: 'po-roles', supplierName: 'Demo Supplies',
+      lines: [{ sku: 'A-000001', orderedQuantity: 2, unitCostPaise: 20000 }],
+    }, NOW);
+
+    expect(() => createPurchaseOrder(database, inventoryLead, {
+      requestId: 'po-lead', supplierName: 'Demo Supplies',
+      lines: [{ sku: 'A-000001', orderedQuantity: 2, unitCostPaise: 20000 }],
+    }, NOW)).toThrow('Not authorized');
+    expect(receivePurchase(database, inventoryLead, {
+      requestId: 'receipt-lead', purchaseOrderId: order.purchaseOrderId,
+      lines: [{ sku: 'A-000001', quantity: 1, unitCostPaise: 20000 }],
+    }, NOW)).toMatchObject({ received: 1, outstanding: 1 });
+    expect(() => receivePurchase(database, inventoryStaff, {
+      requestId: 'receipt-staff', purchaseOrderId: order.purchaseOrderId,
+      lines: [{ sku: 'A-000001', quantity: 1, unitCostPaise: 20000 }],
+    }, NOW)).toThrow('Not authorized');
+  });
+
   it('creates a PO and applies partial receipts once', () => {
     const database = seeded();
 

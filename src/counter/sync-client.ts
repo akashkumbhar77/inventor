@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { ASSIGNABLE_ROLES } from '../domain/permissions.js';
 import { z } from 'zod';
 import { syncDeviceId } from './provision.js';
 import { editProduct } from './stock.js';
@@ -96,7 +97,7 @@ const staffChangeSchema = z.strictObject({
   staffId: z.string().min(1).max(100),
   name: z.string().min(1).max(60),
   pinHash: z.string().startsWith('pin-scrypt-v1$').max(300),
-  grants: z.array(z.strictObject({ branchId: z.string().min(1).max(100), role: z.enum(['owner', 'manager', 'cashier']) })).max(2),
+  grants: z.array(z.strictObject({ branchId: z.string().min(1).max(100), role: z.enum(ASSIGNABLE_ROLES) })).max(2),
   active: z.boolean(),
   pinChanged: z.boolean(),
 });

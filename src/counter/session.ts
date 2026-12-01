@@ -7,7 +7,7 @@ import { getInvoice, listCatalog, listRecentBills, whatsappMessage, whatsappUrl,
 import { completeSale, type SaleRequest, type SaleResult } from './sale.js';
 import { findPhone } from './serials.js';
 import { addProduct, adjustStock, editProduct, linkBarcode, receiveStock, stockValue, type NewProduct, type ProductEdit, type StockAdjustment, type StockReceipt } from './stock.js';
-import { can } from '../domain/permissions.js';
+import { can, maxDiscountBasisPoints } from '../domain/permissions.js';
 import { isRestoreBlocked, RESTORE_BLOCK_MESSAGE } from './restore.js';
 import { recordReturn, type ReturnRequest } from './returns.js';
 import { dispatchTransfer, listTransfers, receiveTransfer, type DispatchRequest, type ReceiveRequest } from './transfers.js';
@@ -36,7 +36,7 @@ export function createCounterSession(database: DatabaseSync, shop: ShopProfile, 
     users: () => listSignInUsers(database),
     /** True until go-live: bills are marked as test bills. */
     testMode: () => Number(database.prepare('SELECT test_mode FROM devices').get()?.test_mode ?? 1) === 1,
-    async signIn(userId: string, pin: string): Promise<{ userId: string; canManageStock: boolean; canSell: boolean; canAdjust: boolean; canSeeValue: boolean; canManageDevices: boolean }> {
+    async signIn(userId: string, pin: string): Promise<{ userId: string; canManageStock: boolean; canReceiveSpot: boolean; canReceivePurchase: boolean; canCreatePurchaseOrder: boolean; canViewPurchaseOrders: boolean; canRecordReturn: boolean; canManageTransfers: boolean; canViewTransfers: boolean; canSell: boolean; canAdjust: boolean; canSeeValue: boolean; canManageDevices: boolean; discountLimitBasisPoints: number }> {
       if (signingIn) throw new Error('Sign-in already in progress');
       signingIn = true;
       actor = null;
@@ -45,9 +45,17 @@ export function createCounterSession(database: DatabaseSync, shop: ShopProfile, 
         const branchId = String(database.prepare('SELECT branch_id FROM devices').get()?.branch_id);
         // Lets the screen show the Stock tab; every stock call is still checked again in the main process.
         const allowed = (action: Parameters<typeof can>[1]) => can(actor!, action, branchId, clock());
+        const discountLimitBasisPoints = Math.max(0, ...actor.grants
+          .filter(grant => grant.branchId === branchId)
+          .map(grant => maxDiscountBasisPoints(grant.role)));
         return {
-          userId: actor.userId, canManageStock: allowed('product.edit') && allowed('stock.receive'),
+          userId: actor.userId, canManageStock: allowed('product.edit'),
+          canReceiveSpot: allowed('purchase.grn.spot'), canReceivePurchase: allowed('stock.receive'),
+          canCreatePurchaseOrder: allowed('purchase.po.create'), canViewPurchaseOrders: allowed('purchase.audit') || allowed('purchase.po.create') || allowed('stock.receive'),
+          canRecordReturn: allowed('sale.return'), canManageTransfers: allowed('transfer.manage'),
+          canViewTransfers: allowed('transfer.view') || allowed('transfer.manage'),
           canSell: allowed('sale.create'), canAdjust: allowed('stock.adjust'), canSeeValue: allowed('stock.value'), canManageDevices: allowed('users.manage'),
+          discountLimitBasisPoints,
         };
       } finally {
         signingIn = false;
@@ -127,8 +135,18 @@ export function createCounterSession(database: DatabaseSync, shop: ShopProfile, 
     receiveTransfer: (request: ReceiveRequest) => receiveTransfer(database, writer(), request, clock()),
     createPurchaseOrder: (request: PurchaseOrderRequest) => createPurchaseOrder(database, writer(), request, clock()),
     receivePurchase: (request: PurchaseReceiptRequest) => receivePurchase(database, writer(), request, clock()),
-    listTransfers: () => { requireActor(); return listTransfers(database); },
-    listPurchaseOrders: () => { requireActor(); return listPurchaseOrders(database); },
+    listTransfers: () => {
+      const user = requireActor();
+      const branchId = String(database.prepare('SELECT branch_id FROM devices').get()?.branch_id);
+      if (!can(user, 'transfer.view', branchId, clock()) && !can(user, 'transfer.manage', branchId, clock())) throw new Error('Not authorized to view transfers');
+      return listTransfers(database);
+    },
+    listPurchaseOrders: () => {
+      const user = requireActor();
+      const branchId = String(database.prepare('SELECT branch_id FROM devices').get()?.branch_id);
+      if (!can(user, 'purchase.audit', branchId, clock()) && !can(user, 'purchase.po.create', branchId, clock()) && !can(user, 'stock.receive', branchId, clock())) throw new Error('Not authorized to view purchase orders');
+      return listPurchaseOrders(database);
+    },
     previewProductCsv: (text: string) => previewProductCsv(database, text),
     importProductCsv: (requestId: string, text: string) => importProductCsv(database, writer(), requestId, text, clock()),
   };

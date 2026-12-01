@@ -49,6 +49,14 @@ describe('staff download feed', () => {
     expect(JSON.stringify(await listStaff(db))).not.toMatch(/pin/i);
   });
 
+  it('provisions the additional owner-confirmed roles to the assigned counter only', async () => {
+    for (const role of ['technician', 'inventory_staff', 'inventory_lead', 'catalog_admin', 'accountant']) {
+      const member = await createStaff(db, { name: role, role, branchIds: ['branch-a'], pin: '482913', now: NOW });
+      expect(member.role).toBe(role);
+      expect((await pull('device-a')).body.changes.at(-1)?.payload.grants).toEqual([{ branchId: 'branch-a', role }]);
+    }
+  });
+
   it('tells a branch when someone stops working there, and flags a PIN reset only when the PIN changed', async () => {
     const asha = await createStaff(db, { name: 'Asha', role: 'cashier', branchIds: ['branch-a', 'branch-b'], pin: '482913', now: NOW });
     const seen = (await pull('device-b')).body.changes.at(-1)!.seq;

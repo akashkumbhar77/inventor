@@ -124,7 +124,8 @@ describe('counter session', () => {
     const request = { checkoutId: 'c-1', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1 }], payment: { method: 'cash', tenderedPaise: 40000 } } as const;
     expect(() => session.completeSale(request)).toThrow('Sign in first');
 
-    await session.signIn('user-cashier-a', PIN);
+    const capabilities = await session.signIn('user-cashier-a', PIN);
+    expect(capabilities.discountLimitBasisPoints).toBe(0);
     expect(session.completeSale(request)).toMatchObject({ invoiceNumber: 'A/2026-27/0001', totalPaise: 35282, changePaise: 4718 });
     expect(database.prepare('SELECT branch_id, user_id FROM sales').get()).toEqual({ branch_id: 'branch-a', user_id: 'user-cashier-a' });
 

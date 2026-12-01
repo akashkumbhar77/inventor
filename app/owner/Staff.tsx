@@ -2,7 +2,16 @@ import { useCallback, useEffect, useState } from 'react';
 import { ownerApi, type StaffMember, type StaffRole } from './api.js';
 
 const BRANCHES = [['branch-a', 'Branch A'], ['branch-b', 'Branch B']] as const;
-const ROLES: [StaffRole, string][] = [['cashier', 'Cashier – bills'], ['manager', 'Manager – stock corrections'], ['owner', 'Owner – everything on the counter']];
+const ROLES: [StaffRole, string][] = [
+  ['cashier', 'Cashier'],
+  ['technician', 'Technician'],
+  ['inventory_staff', 'Inventory Staff'],
+  ['inventory_lead', 'Inventory Lead'],
+  ['catalog_admin', 'Catalog Admin'],
+  ['manager', 'Store Manager'],
+  ['accountant', 'Accountant'],
+  ['owner', 'Owner'],
+];
 const branchNames = (ids: string[]) => ids.map(id => BRANCHES.find(([branch]) => branch === id)?.[1] ?? id).join(', ');
 const digits = (value: string) => value.replace(/\D/g, '').slice(0, 6);
 

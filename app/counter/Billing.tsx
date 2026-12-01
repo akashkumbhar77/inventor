@@ -19,7 +19,7 @@ interface CartLine {
 /** Empty means no discount; otherwise a rupee amount. Returns null when the text is not a valid amount. */
 const discountPaise = (text: string): number | null => (/^\s*(0+(\.0*)?)?\s*$/.test(text) ? 0 : parseRupeesToPaise(text));
 
-export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: ShopProfile; canManageStock: boolean; active: boolean; emailEnabled: boolean }) {
+export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBasisPoints, active, emailEnabled }: { shop: ShopProfile; canManageStock: boolean; canReceiveSpot: boolean; discountLimitBasisPoints: number; active: boolean; emailEnabled: boolean }) {
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [search, setSearch] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -82,7 +82,9 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
   const preview = cart.map(line => {
     if (line.item.serialTracked && line.imeis.length === 0) return { line, tax: null, needsImei: true };
     const discount = discountPaise(line.discountText);
-    if (discount === null || discount > line.item.pricePaise * line.quantity) return { line, tax: null, needsImei: false };
+    const grossPaise = line.item.pricePaise * line.quantity;
+    if (!Number.isSafeInteger(grossPaise) || discount === null || discount > grossPaise
+      || discount > Number(BigInt(grossPaise) * BigInt(discountLimitBasisPoints) / 10_000n)) return { line, tax: null, needsImei: false };
     return { line, needsImei: false, tax: gstLine({ ratePaise: line.item.pricePaise, quantity: line.quantity, discountPaise: discount, gstRateBp: line.item.gstRateBp }) };
   });
   const invalidDiscount = preview.some(entry => entry.tax === null);
@@ -301,7 +303,7 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
           </div>
         )}
         {addingCode !== null && (
-          <ProductForm initialBarcode={addingCode} onSaved={sku => void afterCatalogChange(sku)} onCancel={() => setAddingCode(null)} />
+          <ProductForm initialBarcode={addingCode} allowOpeningStock={canReceiveSpot} onSaved={sku => void afterCatalogChange(sku)} onCancel={() => setAddingCode(null)} />
         )}
         <ul className="product-list">
           {results.map(item => (
@@ -343,10 +345,10 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
               <button type="button" aria-label={`One more ${line.item.name}`} disabled={line.quantity >= line.item.stock} onClick={() => update(line.item.sku, { quantity: line.quantity + 1 })}>+</button>
             </div>
             )}
-            <label className="discount">Disc. ₹
+            {discountLimitBasisPoints > 0 && <label className="discount">Disc. ₹
               <input inputMode="decimal" value={line.discountText} aria-invalid={tax === null} aria-label={`Discount on ${line.item.name}`} data-scan-capture={`discount:${line.item.sku}`}
                 onChange={e => update(line.item.sku, { discountText: e.target.value })} />
-            </label>
+            </label>}
             <strong className="cart-amount">{tax ? formatPaise(tax.amountPaise) : needsImei ? 'Scan IMEI' : 'Check discount'}</strong>
           </div>
         ))}

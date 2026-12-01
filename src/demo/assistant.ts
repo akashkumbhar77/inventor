@@ -14,6 +14,19 @@ export interface AssistantTurn {
   text: string;
 }
 
+const piiPatterns: readonly [RegExp, string][] = [
+  [/\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/gi, '[GSTIN REDACTED]'],
+  [/\b(?:\+?91[\s-]?)?[6-9](?:[\s-]?\d){9}\b/g, '[PHONE REDACTED]'],
+  [/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[EMAIL REDACTED]'],
+  [/\b(customer|supplier|vendor)(?:\s+name)?(?:\s*(?:is|named|:)\s*|\s+)([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})/gi, '$1 [NAME REDACTED]'],
+  [/\baddress\s*[:=]\s*[^.!?\n]+/gi, 'address [REDACTED]'],
+  [/\b[\w#.,/-]+(?:\s+[\w#.,/-]+){0,10}\s+\d{6}\b/g, '[ADDRESS REDACTED]'],
+];
+
+export function redactPromptPii(text: string): string {
+  return piiPatterns.reduce((redacted, [pattern, replacement]) => redacted.replace(pattern, replacement), text);
+}
+
 export interface AssistantChart {
   title: string;
   kind: 'bar' | 'line';
@@ -145,6 +158,7 @@ export interface AssistantProvider {
 }
 
 export function resolveProvider(env: NodeJS.ProcessEnv = process.env): AssistantProvider | null {
+  if (env.ENABLE_AI_FEATURES !== 'true') return null;
   if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) return { client: new Anthropic(), model: 'claude-opus-5-5', name: 'Anthropic' };
   if (env.OPENROUTER_API_KEY) {
     return { client: new Anthropic({ baseURL: 'https://openrouter.ai/api', authToken: env.OPENROUTER_API_KEY, apiKey: null }), model: 'anthropic/claude-opus-5.5', name: 'OpenRouter' };
@@ -161,7 +175,7 @@ export function createAssistant(store: AssistantData, provider: AssistantProvide
     let chart: AssistantChart | null = null;
     const available = tools(store, now, next => { chart = next; });
     const definitions: Anthropic.Tool[] = available.map(item => ({ name: item.name, description: item.description, input_schema: item.inputSchema }));
-    const messages: Anthropic.MessageParam[] = conversation.map(turn => ({ role: turn.role, content: turn.text }));
+    const messages: Anthropic.MessageParam[] = conversation.map(turn => ({ role: turn.role, content: redactPromptPii(turn.text) }));
     try {
       for (let round = 0; round < maxToolRounds; round += 1) {
         const response = await provider.client.messages.create({

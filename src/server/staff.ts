@@ -1,8 +1,9 @@
 import { hashPin, isValidPin } from '../auth/pin.js';
+import { ASSIGNABLE_ROLES } from '../domain/permissions.js';
 import { BRANCHES, OwnerInputError } from './owner.js';
 import type { SqlRunner, SyncDatabase } from './sync.js';
 
-export const STAFF_ROLES = ['owner', 'manager', 'cashier'] as const;
+export const STAFF_ROLES = ASSIGNABLE_ROLES;
 export type StaffRole = (typeof STAFF_ROLES)[number];
 
 /** What the owner app shows. Never the PIN or its hash. */
@@ -37,7 +38,7 @@ const view = (row: StaffRow): StaffView => ({ id: row.id, name: row.name, role: 
 
 function check(input: { name?: string; role?: string; branchIds?: string[]; pin?: string }): void {
   if (input.name !== undefined && (!input.name.trim() || input.name.trim().length > 60)) throw new OwnerInputError('Enter a name (up to 60 characters)');
-  if (input.role !== undefined && !(STAFF_ROLES as readonly string[]).includes(input.role)) throw new OwnerInputError('Choose owner, manager or cashier');
+  if (input.role !== undefined && !(STAFF_ROLES as readonly string[]).includes(input.role)) throw new OwnerInputError('Choose a supported staff role');
   if (input.branchIds !== undefined && (input.branchIds.length === 0 || input.branchIds.some(id => !(BRANCHES as readonly string[]).includes(id)))) throw new OwnerInputError('Choose at least one branch');
   if (input.pin !== undefined && !isValidPin(input.pin)) throw new OwnerInputError('The PIN must be exactly 6 digits');
 }

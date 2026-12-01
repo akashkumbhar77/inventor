@@ -75,6 +75,13 @@ try {
   await page.keyboard.type('135790', { delay: 60 });
   await page.getByRole('searchbox', { name: 'Search products' }).fill('cable');
   await page.getByRole('button', { name: 'Add Demo USB-C cable 1 m' }).click();
+  assert.equal(await page.getByRole('textbox', { name: 'Discount on Demo USB-C cable 1 m' }).count(), 0);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+
+  await page.getByRole('button', { name: 'Demo Manager' }).click();
+  await page.keyboard.type('975310', { delay: 60 });
+  await page.getByRole('searchbox', { name: 'Search products' }).fill('cable');
+  await page.getByRole('button', { name: 'Add Demo USB-C cable 1 m' }).click();
   await page.getByRole('button', { name: 'One more Demo USB-C cable 1 m' }).click();
   await page.getByRole('textbox', { name: 'Discount on Demo USB-C cable 1 m' }).fill('18');
   assert.equal(await page.getByTestId('net-amount').innerText(), '₹684.40'); // (2 × ₹299 − ₹18) + 18% GST
@@ -166,7 +173,7 @@ try {
   await page.keyboard.press('Enter');
   await page.getByRole('textbox', { name: 'Quantity of Demo tempered glass' }).fill('4');
   await page.getByRole('textbox', { name: 'Purchase cost before GST of Demo tempered glass' }).fill('60');
-  await page.getByRole('textbox', { name: 'Supplier bill no. (optional)' }).fill('SUP-001');
+  await page.getByRole('textbox', { name: 'Supplier invoice reference' }).fill('SUP-001');
   await page.getByRole('button', { name: 'Receive stock' }).click();
   await page.getByText('Stock received: 4 × Demo tempered glass.').waitFor();
 
@@ -182,6 +189,7 @@ try {
   await scan(page, DEV_IMEIS[7]);
   await page.getByLabel('IMEI 2 of phone 1').filter({ hasText: DEV_IMEIS[7] }).waitFor();
   await page.getByRole('textbox', { name: 'Purchase cost before GST of Demo smartphone 128 GB' }).fill('10500');
+  await page.getByRole('textbox', { name: 'Supplier invoice reference' }).fill('SUP-002');
   await page.getByRole('button', { name: 'Receive stock' }).click();
   await page.getByText('Stock received: 1 × Demo smartphone 128 GB.').waitFor();
   // Seed ₹51,600 − 2 cables sold (₹240) + screen guard 3 × ₹80 + tempered glass 4 × ₹60 + phone ₹10,500.
@@ -232,17 +240,15 @@ try {
   await scan(page, DEV_IMEIS[6]);
   await page.getByText(`IMEI ${DEV_IMEIS[6]} is already sold.`).waitFor();
 
-  // Manager: only stock corrections; cannot sell even by calling the bridge directly.
+  // Owner: full override can correct stock and view cost valuation.
   await page.getByRole('button', { name: 'Sign out' }).click();
-  await page.getByRole('button', { name: 'Demo Manager' }).click();
-  await page.keyboard.type('975310', { delay: 60 });
+  await page.getByRole('button', { name: 'Demo Owner' }).click();
+  await page.keyboard.type('246810', { delay: 60 });
+  await page.getByRole('button', { name: 'Stock', exact: true }).click();
   await page.getByRole('heading', { name: 'Correct stock' }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Billing', exact: true }).count(), 0);
-  assert.equal(await page.getByRole('heading', { name: 'Receive stock' }).count(), 0);
-  assert.equal(await page.getByRole('heading', { name: /Stock value/ }).count(), 0);
-  assert.deepEqual(await page.evaluate(() => window.counter!.completeSale({ checkoutId: 'm-1', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, priceVersion: 1 }], payment: { method: 'upi' } })),
-    { ok: false, error: 'Not authorized to sell at this branch, or the sign-in has expired' });
-  assert.deepEqual(await page.evaluate(() => window.counter!.stockValue()), { ok: false, error: 'Only the owner can see stock value' });
+  await page.getByRole('heading', { name: /Stock value/ }).waitFor();
+  const stockValueResult = await page.evaluate(() => window.counter!.stockValue()) as { ok: boolean };
+  assert.equal(stockValueResult.ok, true);
   assert.deepEqual(await page.evaluate(() => window.counter!.syncNow()), { ok: true, value: undefined }); // any signed-in role may retry sync
   await page.getByRole('searchbox', { name: 'Find product to correct' }).fill('cable');
   await page.keyboard.press('Enter');
