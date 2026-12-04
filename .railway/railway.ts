@@ -6,7 +6,7 @@ import { defineRailway, github, postgres, preserve, project, service } from "rai
 // Railway has no India region; Singapore is the closest to Pune. Data residency is still to be confirmed (D5, D6).
 const REGION = "asia-southeast1-eqsg3a";
 
-export default defineRailway(() => {
+export default defineRailway(ctx => {
   const db = postgres("postgres", { region: REGION });
 
   const sync = service("sync-server", {
@@ -25,6 +25,10 @@ export default defineRailway(() => {
       // Listen on all interfaces (IPv4 and IPv6) on Railway's PORT; TLS ends at Railway's edge.
       SYNC_HOST: "::",
       TRUST_PROXY: "1",
+      // Production bills live (no test wording; reports show only real bills); every other environment, such as staging,
+      // stays in test mode (decided 2026-12-04). Tax invoices: add TAX_INVOICES "1" here, production only, after the
+      // accountant signs off a sample bill.
+      BILLING_MODE: ctx.isEnvironment("production") ? "live" : "test",
       // Owner assistant turned on by the requester on 2026-12-04 (BUSINESS_DECISIONS §7). "false" turns it off again.
       ENABLE_AI_FEATURES: "true",
       // Secrets are set in Railway (dashboard or `railway variables`), never in this file. preserve() keeps their values.

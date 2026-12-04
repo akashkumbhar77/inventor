@@ -18,7 +18,7 @@ export function InvoiceSheet({ invoice, shop }: { invoice: InvoiceView; shop: Sh
           <p>{shop.proprietor} · M. {shop.phone}</p>
         </div>
         <dl>
-          <dt>{invoice.testBill ? 'Bill' : 'Tax Invoice'} No.</dt><dd data-testid="invoice-number">{invoice.invoiceNumber}</dd>
+          <dt>{invoice.title} No.</dt><dd data-testid="invoice-number">{invoice.invoiceNumber}</dd>
           <dt>Date</dt><dd>{date}</dd>
           <dt>GSTIN</dt><dd>{shop.gstin}</dd>
         </dl>

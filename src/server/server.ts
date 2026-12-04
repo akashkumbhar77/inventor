@@ -14,6 +14,7 @@ import type { Alerts } from './alerts.js';
 import { BillEmailRefused, billEmailSchema, type BillEmailSender } from './bill-email.js';
 import { ownerControllers, ownerMiddleware } from './owner-routes.js';
 import { requestOrigin } from './proxy.js';
+import { TEST_BILLING, type BillingMode } from './billing.js';
 import { changesFor } from './staff.js';
 import { authenticateDevice, DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
 
@@ -40,7 +41,10 @@ export async function createSyncServer(options: {
   trustProxy?: boolean;
   /** The public address counters connect to (hosted server), shown in the owner app instead of this machine's own addresses. */
   publicUrl?: string | null;
+  /** Test (default) or live billing; counters take it on connect and on every sync. */
+  billing?: BillingMode;
 }): Promise<INestApplication> {
+  const billing = options.billing ?? TEST_BILLING;
   const now = options.now ?? (() => new Date());
   const logger = options.logger ?? createJsonLogger();
 
@@ -102,7 +106,7 @@ export async function createSyncServer(options: {
       const { requestId } = request;
       const { deviceId, secret } = credentials(requestId, deviceHeader, authorization);
       try {
-        return await authenticateDevice(options.db, deviceId, secret);
+        return { ...await authenticateDevice(options.db, deviceId, secret), billing };
       } catch (error) {
         if (error instanceof DeviceAuthError) refused(requestId, deviceId, error);
         logger.error('sync.device_check_failed', error, { requestId, deviceId });
@@ -166,7 +170,7 @@ export async function createSyncServer(options: {
     }
   }
 
-  @Module({ controllers: [HealthController, SyncController, ...ownerControllers({ db: options.db, logger, now, ownerKey: options.ownerKey ?? null, assistantProvider: options.assistantProvider, speech: options.speech, trustProxy: options.trustProxy, publicUrl: options.publicUrl ?? null })] })
+  @Module({ controllers: [HealthController, SyncController, ...ownerControllers({ db: options.db, logger, now, ownerKey: options.ownerKey ?? null, assistantProvider: options.assistantProvider, speech: options.speech, trustProxy: options.trustProxy, publicUrl: options.publicUrl ?? null, billing })] })
   class SyncModule {}
 
   const application = await NestFactory.create(SyncModule, { logger, bodyParser: false });

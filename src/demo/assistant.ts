@@ -171,7 +171,7 @@ const maxToolRounds = 8;
 /** `dataNote` tells the model where the figures come from (the demo, or the counters as last synced). */
 export function createAssistant(store: AssistantData, provider: AssistantProvider | null = resolveProvider(), options: { dataNote?: () => string } = {}) {
   return async function ask(branch: Branch, conversation: AssistantTurn[], now = new Date()): Promise<AssistantAnswer> {
-    if (!provider) throw new AssistantUnavailableError('The AI assistant is not set up: add OPENROUTER_API_KEY or ANTHROPIC_API_KEY to the .env file and restart the demo.', 503);
+    if (!provider) throw new AssistantUnavailableError('The AI assistant is not set up yet. Ask whoever runs the server to add the AI key (OPENROUTER_API_KEY or ANTHROPIC_API_KEY) and restart it.', 503);
     let chart: AssistantChart | null = null;
     const available = tools(store, now, next => { chart = next; });
     const definitions: Anthropic.Tool[] = available.map(item => ({ name: item.name, description: item.description, input_schema: item.inputSchema }));
@@ -214,7 +214,7 @@ export function createAssistant(store: AssistantData, provider: AssistantProvide
       // Missing credentials surface as a plain Error before any request is sent. Log the
       // real cause for the presenter and show the owner a setup message.
       process.stderr.write(`AI assistant unavailable: ${error instanceof Error ? error.message : String(error)}\n`);
-      throw new AssistantUnavailableError('The AI service could not be reached with the configured key. Check the key in the .env file and restart the demo.', 503);
+      throw new AssistantUnavailableError('The AI service could not be reached with the configured key. Ask whoever runs the server to check the AI key and restart it.', 503);
     }
   };
 }

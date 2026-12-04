@@ -17,6 +17,7 @@ import { maxSpokenCharacters, SpeechUnavailableError, type Speech } from '../dem
 import { loadReportData, type ReportData } from './reports.js';
 import { createProductCommand, decideMerge, listMergeSuggestions, listProducts, productChangesSchema } from './products.js';
 import { createStaff, listStaff, STAFF_ROLES, updateStaff } from './staff.js';
+import { TEST_BILLING, type BillingMode } from './billing.js';
 import { requestOrigin } from './proxy.js';
 import { authenticateDevice, DeviceAuthError, listOpenIssues, resolveIssue, type SyncDatabase } from './sync.js';
 
@@ -100,6 +101,8 @@ const enrolmentCodeSchema = z.strictObject({ branchId: z.enum(BRANCHES) });
 const resolveSchema = z.strictObject({ reason: z.string().trim().min(3).max(500) });
 const enrolSchema = z.strictObject({
   deviceId: z.string().min(1).max(100), branchId: z.string().min(1).max(100).optional(), enrolmentCode: z.string().min(4).max(20), appVersion: z.string().max(40),
+  /** How many test bills the counter holds; a live server refuses a counter that has any. */
+  testBills: z.number().int().min(0).optional(),
   /** The counter's own last change number, so a restored counter (behind the server) is recognised (D3). */
   localLastSequence: z.number().int().min(0).optional(),
   /** Set when re-registering as a replacement for this (restored or revoked) device. */
@@ -145,7 +148,10 @@ export function ownerControllers(options: {
   trustProxy?: boolean;
   /** Hosted server's public address (https://…), which counters must use. */
   publicUrl?: string | null;
+  /** Test or live billing for this deployment. */
+  billing?: BillingMode;
 }) {
+  const billing = options.billing ?? TEST_BILLING;
   const { db, logger, now } = options;
   const originOf = (request: IncomingMessage) => requestOrigin(request, options.trustProxy ?? false);
   const key = (requestId: string) => {
@@ -334,7 +340,7 @@ export function ownerControllers(options: {
     async overview(@Req() request: OwnerRequest, @Query('scope') scope: string | undefined, @Query('period') period: string | undefined) {
       const parsed = z.object({ scope: z.enum(['both', 'branch-a', 'branch-b']), period: z.enum(overviewPeriods as [typeof overviewPeriods[number], ...typeof overviewPeriods[number][]]) }).safeParse({ scope, period });
       if (!parsed.success) throw new BadRequestException({ code: 'OWNER_INVALID', requestId: request.requestId });
-      const data = await loadReportData(db, now());
+      const data = await loadReportData(db, now(), { includeTestBills: !billing.live });
       return { ...ownerOverview(data.sales, parsed.data.scope, parsed.data.period, now()), freshness: data.freshness, includesTestBills: data.includesTestBills };
     }
 
@@ -389,7 +395,7 @@ export function ownerControllers(options: {
     async branchReport(@Req() request: OwnerRequest, @Query('branch') branch: string | undefined) {
       const parsed = reportBranch.safeParse(branch);
       if (!parsed.success) throw new BadRequestException({ code: 'OWNER_INVALID', requestId: request.requestId });
-      const data = await loadReportData(db, now());
+      const data = await loadReportData(db, now(), { includeTestBills: !billing.live });
       const { stockValuePaise: _sellingValue, ...charts } = dashboard(data.sales, data.products, parsed.data, now());
       return { ...charts, freshness: data.freshness, includesTestBills: data.includesTestBills };
     }
@@ -398,7 +404,7 @@ export function ownerControllers(options: {
     @HttpCode(200)
     async assistant(@Req() request: OwnerRequest, @Body() body: unknown) {
       const input = parse(assistantSchema, body, request.requestId);
-      const data = await loadReportData(db, now());
+      const data = await loadReportData(db, now(), { includeTestBills: !billing.live });
       const ask = createAssistant({ allSales: () => data.sales, catalog: () => data.products, records: () => data.records }, options.assistantProvider ?? null, { dataNote: () => dataNote(data, now()) });
       try {
         const answer = await ask(input.branch, input.conversation, now());
@@ -482,11 +488,11 @@ export function ownerControllers(options: {
       const input = parse(enrolSchema, body, request.requestId);
       try {
         const result = await enrolDevice(db, {
-          deviceId: input.deviceId, branchId: input.branchId, code: input.enrolmentCode, appVersion: input.appVersion, now: now(), localLastSequence: input.localLastSequence, replaces: input.replaces,
+          deviceId: input.deviceId, branchId: input.branchId, code: input.enrolmentCode, appVersion: input.appVersion, now: now(), localLastSequence: input.localLastSequence, replaces: input.replaces, live: billing.live, testBills: input.testBills,
         });
         failures.delete(address);
         logger.log('enrolment.completed', { requestId: request.requestId, deviceId: input.deviceId, branchId: result.branchId, appVersion: input.appVersion, rekeyed: result.rekeyed, replaced: result.replaced });
-        return { secret: result.secret, branchId: result.branchId, invoiceFloors: result.invoiceFloors, skuFloors: result.skuFloors };
+        return { secret: result.secret, branchId: result.branchId, invoiceFloors: result.invoiceFloors, skuFloors: result.skuFloors, billing };
       } catch (error) {
         if (!(error instanceof EnrolmentError)) throw error;
         if (error.reason === 'invalid_code') {
@@ -494,7 +500,7 @@ export function ownerControllers(options: {
           failures.set(address, { count: (current && current.until > Date.now() ? current.count : 0) + 1, until: Date.now() + 15 * 60_000 });
         }
         logger.warn('enrolment.failed', { requestId: request.requestId, deviceId: input.deviceId, branchId: input.branchId, reason: error.reason, remoteAddress: address });
-        throw new HttpException({ code: `ENROL_${error.reason.toUpperCase()}`, message: error.message, requestId: request.requestId }, ['revoked', 'restored', 'branch_has_counter'].includes(error.reason) ? 409 : 400);
+        throw new HttpException({ code: `ENROL_${error.reason.toUpperCase()}`, message: error.message, requestId: request.requestId }, ['revoked', 'restored', 'branch_has_counter', 'test_bills'].includes(error.reason) ? 409 : 400);
       }
     }
   }

@@ -35,14 +35,14 @@ function CounterApp() {
     <>
       <header className="counter-header no-print">
         <strong>{shop.name}</strong>
-        {shop.testMode && <span className="test-badge">TEST MODE – bills are not valid</span>}
+        {shop.provisioned && shop.testMode && <span className="test-badge">TEST MODE – bills are not valid</span>}
         {user?.canSell && hasStock && (
           <nav className="counter-tabs" aria-label="Screens">
             <button type="button" aria-current={tab === 'billing' ? 'page' : undefined} onClick={() => setTab('billing')}>Billing</button>
             <button type="button" aria-current={tab === 'stock' ? 'page' : undefined} onClick={() => setTab('stock')}>Stock</button>
           </nav>
         )}
-        {shop.provisioned && <SyncStatus signedIn={user !== null} canConnect={user?.canManageDevices === true} onSessionEnded={onSessionEnded} />}
+        {shop.provisioned && <SyncStatus signedIn={user !== null} canConnect={user?.canManageDevices === true} onSessionEnded={onSessionEnded} onSynced={loadShop} />}
         {user && (
           <span className="counter-user">
             {user.name}

@@ -52,6 +52,8 @@ Data lives in `%APPDATA%\Stockroom Counter\counter.db`, encrypted; its key is in
 
 While the counter is in test mode, sign-in does not expire after 24 hours (decided 2026-11-29, see business decisions §7). PINs and the 5-attempt lockout still apply, but without the daily expiry someone with the laptop can keep guessing PINs over many days, so keep test laptops with staff and use a PIN that is not easy to guess.
 
+**Connecting a counter to production (live billing, from 2026-12-04):** use a fresh install. Production bills live, so a counter that still holds test bills from earlier testing is refused: uninstall, delete `%APPDATA%\Stockroom Counter`, reinstall, then connect. Once connected, the "TEST MODE" badge and the "TEST BILL" stamp disappear, and staff must sign in while the counter can reach the server at least once every 24 hours. Bills are titled "Bill" until the accountant signs off a sample.
+
 **If a branch laptop fails and a new one replaces it:**
 1. In the owner app, on **Counters**, revoke the failed counter. A branch can have only one connected counter; the new laptop is refused until the old one is revoked.
 2. Make a connection code for that branch, install the app on the new laptop and connect it. It continues the branch's invoice and product numbers from the server.

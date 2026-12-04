@@ -165,6 +165,8 @@ export class EnrolmentError extends Error {
  */
 export async function enrolDevice(db: SyncDatabase, input: {
   deviceId: string; branchId?: string; code: string; appVersion: string; now: Date; localLastSequence?: number; replaces?: string;
+  /** This server bills live, and the counter reports how many test bills it holds. */
+  live?: boolean; testBills?: number;
 }): Promise<{ secret: string; rekeyed: boolean; branchId: string; replaced: string | null } & NumberFloors> {
   return db.transaction(async tx => {
     const [code] = (await tx.query<{ branch_id: string }>(`UPDATE enrolment_code SET used_at = $2, used_by_device = $3
@@ -172,6 +174,10 @@ export async function enrolDevice(db: SyncDatabase, input: {
     if (!code) throw new EnrolmentError('invalid_code', 'This code is wrong, expired or already used. Ask the owner for a new one.');
     if (input.branchId !== undefined && code.branch_id !== input.branchId) throw new EnrolmentError('wrong_branch', `This code is for ${code.branch_id}, but this counter is ${input.branchId}.`);
     const branchId = code.branch_id;
+    // A live server takes only clean counters: test bills would carry their numbers into the live series (D4: wipe before go-live).
+    if (input.live && (input.testBills ?? 0) > 0) {
+      throw new EnrolmentError('test_bills', 'This counter still has test bills. Start it fresh before connecting it to the live server: uninstall the app, delete the "Stockroom Counter" folder in %APPDATA%, reinstall, then connect with the same code.');
+    }
     const secret = token();
     if (input.replaces !== undefined) {
       const [old] = (await tx.query<{ branch_id: string }>('SELECT branch_id FROM device WHERE id = $1 FOR UPDATE', [input.replaces])).rows;

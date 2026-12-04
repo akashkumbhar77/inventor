@@ -1,4 +1,5 @@
 import type { CounterDatabase } from './sqlite.js';
+import { billTitle } from './billing-mode.js';
 import { amountInIndianWords, formatInvoiceAmount } from '../domain/amount-words.js';
 import type { Payment } from './sale.js';
 
@@ -53,6 +54,8 @@ export interface InvoiceView {
   invoiceNumber: string;
   createdAt: string;
   testBill: boolean;
+  /** "Bill", or "Tax Invoice" once the accountant has signed off and tax invoices are on (fixed when the bill is issued). */
+  title: 'Bill' | 'Tax Invoice';
   customerName: string | null;
   /** Present only when the customer agreed to WhatsApp bills and has not been deleted. */
   customerMobile: string | null;
@@ -121,6 +124,7 @@ export function getInvoice(database: CounterDatabase, saleId: string): InvoiceVi
   if (totals.amountPaise !== Number(sale.total_paise)) throw new Error('Stored bill total does not match its lines');
   return {
     saleId: String(sale.id), invoiceNumber: String(sale.invoice_number), createdAt: String(sale.created_at), testBill: Number(sale.test_bill) === 1,
+    title: billTitle(database, { testBill: Number(sale.test_bill) === 1, createdAt: String(sale.created_at) }),
     customerName: sale.customer_name === null ? null : String(sale.customer_name), customerMobile: sale.mobile === null ? null : String(sale.mobile),
     lines, totals, amountInWords: amountInIndianWords(totals.amountPaise),
     payment: {
@@ -138,7 +142,7 @@ export function whatsappMessage(invoice: InvoiceView, shop: ShopProfile): string
   return [
     ...(invoice.testBill ? ['*TEST BILL – NOT VALID*'] : []),
     `*${shop.name}*`,
-    `${invoice.testBill ? 'Bill' : 'Tax Invoice'} ${invoice.invoiceNumber} · ${date}`,
+    `${invoice.title} ${invoice.invoiceNumber} · ${date}`,
     ...(invoice.customerName ? [`Customer: ${invoice.customerName}`] : []),
     '',
     ...invoice.lines.flatMap(line => [

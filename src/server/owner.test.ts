@@ -261,6 +261,26 @@ describe('counters, enrolment codes and issues', () => {
     expect(revoked.body.code).toBe('ENROL_REVOKED');
   });
 
+  it('on a live server: tells counters to bill live, and refuses a counter that still has test bills', async () => {
+    await application.close();
+    application = await createSyncServer({ db, logger, now: () => new Date(clock), ownerKey: KEY, ownerStaticDir: staticDir, billing: { live: true, taxInvoice: false } });
+    await application.listen(0, '127.0.0.1');
+    baseUrl = await application.getUrl();
+    const cookie = `stockroom_owner=${await signIn(await setUpOwner())}`;
+    const code = (await call('POST', '/api/owner/enrolment-codes', { branchId: 'branch-a' }, { cookie })).body.code as string;
+
+    const refused = await call('POST', '/sync/v1/enrol', { deviceId: 'device-a1', enrolmentCode: code, appVersion: '0.1.0', testBills: 3 });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ code: 'ENROL_TEST_BILLS' });
+    expect(refused.body.message).toContain('Start it fresh');
+
+    const enrolled = await call('POST', '/sync/v1/enrol', { deviceId: 'device-a1', enrolmentCode: code, appVersion: '0.1.0', testBills: 0 }); // same code
+    expect(enrolled.status).toBe(200);
+    expect(enrolled.body.billing).toEqual({ live: true, taxInvoice: false });
+    const device = await call('GET', '/sync/v1/device', undefined, { 'x-device-id': 'device-a1', authorization: `Bearer ${enrolled.body.secret as string}` });
+    expect(device.body).toMatchObject({ branchId: 'branch-a', billing: { live: true, taxInvoice: false } });
+  });
+
   it('tells the owner which address counters connect to: the public one on a hosted server, else this computer\'s', async () => {
     const cookie = `stockroom_owner=${await signIn(await setUpOwner())}`;
     const local = (await call('GET', '/api/owner/server-info', undefined, { cookie })).body;

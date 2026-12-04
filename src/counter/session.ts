@@ -104,7 +104,7 @@ export function createCounterSession(database: CounterDatabase, shop: ShopProfil
       const user = requireActor();
       if (!isEmail(to)) throw new Error('Enter a valid email address');
       const invoice = getInvoice(database, saleId);
-      const title = `${invoice.testBill ? 'Bill' : 'Tax Invoice'} ${invoice.invoiceNumber}`;
+      const title = `${invoice.title} ${invoice.invoiceNumber}`;
       await send({
         to,
         subject: `${invoice.testBill ? 'TEST BILL – NOT VALID – ' : ''}${shop.name} ${title}`,

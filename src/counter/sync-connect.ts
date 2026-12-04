@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { SyncTarget } from './sync-client.js';
 import { numberFloorsSchema, type NumberFloors } from './number-floors.js';
+import { billingModeSchema, type BillingMode } from './billing-mode.js';
 
 /** Plain HTTP is allowed only to this machine or the shop's own network, and only in test mode. */
 function isLocalHost(hostname: string): boolean {
@@ -38,14 +39,14 @@ export function parseServerAddress(address: string, testMode: boolean): string {
  * Trades the owner's one-time connection code for this counter's device secret. A new counter omits `branchId`: the code
  * decides it. Also returns the branch's numbering floors (empty from a server that predates them).
  */
-export async function enrolCounter(input: { url: string; deviceId: string; branchId?: string; code: string; appVersion: string; localLastSequence?: number; replaces?: string }, send: typeof fetch = fetch): Promise<{ secret: string; branchId: string; floors: NumberFloors }> {
+export async function enrolCounter(input: { url: string; deviceId: string; branchId?: string; code: string; appVersion: string; localLastSequence?: number; replaces?: string; testBills?: number }, send: typeof fetch = fetch): Promise<{ secret: string; branchId: string; floors: NumberFloors; billing: BillingMode | null }> {
   const requestId = randomUUID();
   let response: Response;
   try {
     response = await send(new URL('/sync/v1/enrol', input.url), {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-request-id': requestId },
-      body: JSON.stringify({ deviceId: input.deviceId, branchId: input.branchId, enrolmentCode: input.code.trim(), appVersion: input.appVersion, localLastSequence: input.localLastSequence, replaces: input.replaces }),
+      body: JSON.stringify({ deviceId: input.deviceId, branchId: input.branchId, enrolmentCode: input.code.trim(), appVersion: input.appVersion, localLastSequence: input.localLastSequence, replaces: input.replaces, testBills: input.testBills }),
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
@@ -60,7 +61,8 @@ export async function enrolCounter(input: { url: string; deviceId: string; branc
   if (!floors.success && ('invoiceFloors' in body || 'skuFloors' in body)) {
     throw new ConnectionCheckError(`The server sent numbering this counter cannot read. Nothing was changed; contact support (ref ${requestId.slice(0, 8)}).`, requestId);
   }
-  return { secret: body.secret, branchId: body.branchId, floors: floors.success ? floors.data : { invoiceFloors: {}, skuFloors: {} } };
+  const billing = billingModeSchema.safeParse((body as { billing?: unknown }).billing);
+  return { secret: body.secret, branchId: body.branchId, floors: floors.success ? floors.data : { invoiceFloors: {}, skuFloors: {} }, billing: billing.success ? billing.data : null };
 }
 
 export class ConnectionCheckError extends Error {

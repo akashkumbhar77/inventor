@@ -16,7 +16,7 @@ Railway deploys `sync-server` from `main` on every push. A change merged to `mai
 
 ## Server settings
 
-Set by `.railway/railway.ts`: `DATABASE_URL` (from the database), `SYNC_HOST=::`, `TRUST_PROXY=1`, `ENABLE_AI_FEATURES=true` (turned on 2026-12-04; set it in `.railway/railway.ts`, not the dashboard, or the next apply reverts it). Railway also provides:
+Set by `.railway/railway.ts`: `DATABASE_URL` (from the database), `SYNC_HOST=::`, `TRUST_PROXY=1`, `BILLING_MODE` (`live` on production, `test` on staging and any other environment), `ENABLE_AI_FEATURES=true` (turned on 2026-12-04; set it in `.railway/railway.ts`, not the dashboard, or the next apply reverts it). Railway also provides:
 
 - `PORT`, used when `SYNC_PORT` is not set.
 - `RAILWAY_PUBLIC_DOMAIN`, used for links in owner alert emails, and shown on the owner app's Counters page as the address counters connect to (`https://<domain>`). `OWNER_APP_URL`, if set, takes precedence for both.
@@ -30,6 +30,8 @@ Secrets are set in Railway and never written to the repository. Set them with `r
 | `OWNER_ALERT_EMAIL` | Owner alerts |
 | `OPENROUTER_API_KEY` (or `ANTHROPIC_API_KEY`) | Owner assistant (needs `ENABLE_AI_FEATURES=true`) |
 | `SARVAM_API_KEY` | Owner voice input and read-aloud (on whenever the key is set) |
+
+**Billing mode.** Production bills live: no test wording anywhere, and the owner's reports show only real bills. Staging stays in test mode, so the staging check keeps working. Bills are titled "Bill" until the accountant signs off a sample; then add `TAX_INVOICES: ctx.isEnvironment("production") ? "1" : "0"` to `.railway/railway.ts` and apply it. Counters take the change at their next sync. The server refuses to start on any other value of either setting. A counter that still holds test bills cannot connect to production: start it fresh first (uninstall, delete `%APPDATA%\Stockroom Counter`, reinstall).
 
 `TRUST_PROXY=1` makes the server believe Railway's `X-Forwarded-Proto` and `X-Real-IP` headers. Set it only where the server is reachable solely through Railway's edge, never on a server exposed directly.
 
