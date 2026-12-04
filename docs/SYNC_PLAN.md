@@ -241,7 +241,7 @@ Built, on branch `feature/sync-slice-3`. Migration `20261129120000_sync_slice_3`
 Owner alerts (D2), in `src/server/alerts.ts`:
 - **When a counter pauses**, the owner gets one email: the counter, branch, reason, change number, issue ID, server log reference, and the exact `sync:resolve` command. Retries don't send it again.
 - **At 09:00 India time**, a summary of every open issue is sent, and only when at least one is open.
-- **Settings:** `BREVOAPIKEY`, `BREVO_SENDER_EMAIL` and `OWNER_ALERT_EMAIL` in the server's environment. Without them the server still syncs and logs `alerts.disabled` with the missing names.
+- **Settings:** `BREVOAPIKEY`, `BREVO_SENDER_EMAIL` and `OWNER_ALERT_EMAIL` in the server's environment. Without them the server still syncs and logs `alerts.disabled` with the missing names. `BREVOAPIKEY` and `BREVO_SENDER_EMAIL` also enable customer bill emails for connected counters (`POST /sync/v1/bill-email`, 2026-12-04; logged as `bill_email.setup`), which counters no longer send themselves.
 - **Logging:** each send is logged as `alert.sent` or `alert.failed`. A failed email never affects sync. The owner's address and customer details are never logged or emailed.
 - **Limits:**
   - Flagged anomalies appear only in the daily summary, not as instant emails.

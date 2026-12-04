@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
@@ -8,7 +8,7 @@ import { createFileLog, describeError, type CounterLog } from '../counter/log.js
 import { checkConnection, ConnectionCheckError, enrolCounter, isAllowedServerUrl, parseServerAddress } from '../counter/sync-connect.js';
 import { reregisterAsReplacement } from '../counter/restore.js';
 import { createSyncRunner } from '../counter/sync-runner.js';
-import { sendBillEmail, type EmailConfig } from '../counter/email.js';
+import { emailBillViaServer } from '../counter/bill-email-client.js';
 import type { ShopProfile } from '../counter/invoice.js';
 import { createCounterSession } from '../counter/session.js';
 import { BRANCH_CODES, isProvisioned, syncDeviceId } from '../counter/provision.js';
@@ -158,28 +158,24 @@ export function registerCounter(): () => void {
       throw error;
     }
   };
+  /** The server this counter syncs with, or null when it is not connected. */
+  const syncTarget = () => {
+    const config = syncConfig.load();
+    const current = device();
+    // Re-checked on every use: a test-mode http:// address stops working once the counter goes live.
+    return config && current && isAllowedServerUrl(config.url, session.testMode()) ? { url: config.url, secret: config.secret, deviceId: syncDeviceId(database) } : null;
+  };
   const sync = createSyncRunner({
     database, log,
     onStaffChanged: staffIds => {
       if (session.endSessionIfChanged(staffIds)) log('info', 'session.ended_by_sync', { reason: 'signed-in staff record changed on the server' });
     },
-    target: () => {
-      const config = syncConfig.load();
-      const current = device();
-      // Re-checked every round: a test-mode http:// address stops syncing once the counter goes live.
-      return config && current && isAllowedServerUrl(config.url, session.testMode()) ? { url: config.url, secret: config.secret, deviceId: syncDeviceId(database) } : null;
-    },
+    target: syncTarget,
   });
   sync.nudge();
   const none = z.undefined();
-  // shortcut: in development the Brevo key comes from the project .env and lives on this PC; move sending to the central server before go-live.
-  const envFile = join(app.getAppPath(), '.env');
-  if (!app.isPackaged && existsSync(envFile)) process.loadEnvFile(envFile);
-  const email: EmailConfig | null = process.env.BREVOAPIKEY && process.env.BREVO_SENDER_EMAIL
-    ? { apiKey: process.env.BREVOAPIKEY, senderEmail: process.env.BREVO_SENDER_EMAIL, senderName: shop.name }
-    : null;
 
-  handle('counter:shop', none, () => ({ ...shop, testMode: session.testMode(), emailEnabled: email !== null, provisioned: isProvisioned(database), branchId: database.prepare('SELECT branch_id FROM devices').get()?.branch_id ?? null }));
+  handle('counter:shop', none, () => ({ ...shop, testMode: session.testMode(), emailEnabled: syncTarget() !== null, provisioned: isProvisioned(database), branchId: database.prepare('SELECT branch_id FROM devices').get()?.branch_id ?? null }));
   handle('counter:users', none, () => session.users());
   handle('counter:signIn', z.object({ userId: id, pin: z.string().regex(/^\d{6}$/) }).strict(), input => session.signIn(input.userId, input.pin));
   handle('counter:signOut', none, () => session.signOut());
@@ -255,10 +251,12 @@ export function registerCounter(): () => void {
   handle('counter:listTransfers', none, () => session.listTransfers());
   handle('counter:listPurchaseOrders', none, () => session.listPurchaseOrders());
   handle('counter:emailBill', z.object({ saleId: id, email: z.email().max(254) }).strict(), async (input, event) => {
-    if (!email) throw new Error('Email is not set up on this counter');
+    // Sent through the central server, which holds the Brevo key; counters keep no email credentials.
+    const target = syncTarget();
+    if (!target) throw new Error('Connect this counter to the server to email bills');
     // The PDF is the bill screen as printed (print CSS hides the controls); the email text comes from the stored bill.
     const pdf = await event.sender.printToPDF({ pageSize: 'A4', printBackground: true });
-    await session.emailBill(input.saleId, input.email, message => sendBillEmail(email, { ...message, pdf }));
+    await session.emailBill(input.saleId, input.email, message => emailBillViaServer(target, { ...message, pdf, senderName: shop.name }));
   });
 
   return () => {

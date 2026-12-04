@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { createEmailAlerts, msUntilNextSummary, type Alerts } from './alerts.js';
+import { createBillEmailSender } from './bill-email.js';
 import { createPostgresDatabase } from './postgres.js';
 import { parseTotpKey } from './totp.js';
 import { resolveProvider } from '../demo/assistant.js';
@@ -72,7 +73,12 @@ if (!ownerKey) {
 const assistantProvider = resolveProvider();
 const speech = resolveSpeech();
 logger.log('owner.ai_setup', { assistant: assistantProvider?.name ?? null, voice: speech !== null });
-const application = await createSyncServer({ db, logger, alerts, ownerKey, assistantProvider, speech });
+// Customer bill emails for counters (moved off the counters, 2026-12-04): the Brevo key lives only here.
+const billEmail = alertSettings.BREVOAPIKEY && alertSettings.BREVO_SENDER_EMAIL
+  ? createBillEmailSender({ email: { apiKey: alertSettings.BREVOAPIKEY, senderEmail: alertSettings.BREVO_SENDER_EMAIL } })
+  : null;
+logger.log('bill_email.setup', { enabled: billEmail !== null });
+const application = await createSyncServer({ db, logger, alerts, ownerKey, assistantProvider, speech, billEmail });
 await application.listen(port, host);
 logger.log('startup.listening', { url: await application.getUrl() });
 
