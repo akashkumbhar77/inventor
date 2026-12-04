@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
+import type { CounterDatabase, SqlValue } from './sqlite.js';
 import { validateBarcode } from '../domain/barcode.js';
 import { can, type Action, type Actor } from '../domain/permissions.js';
 import { syncDeviceId } from './provision.js';
@@ -57,7 +57,7 @@ export interface StockReceipt {
   reference?: string;
 }
 
-type Row = Record<string, SQLOutputValue>;
+type Row = Record<string, SqlValue>;
 
 function checkBarcode(raw: string): string {
   const result = validateBarcode(raw);
@@ -66,7 +66,7 @@ function checkBarcode(raw: string): string {
 }
 
 /** Runs one stock operation: permission, clock and device checks, the effect, audit and outbox, all in one transaction. */
-function operate<T>(database: DatabaseSync, actor: Actor, action: Action, now: number, type: string,
+function operate<T>(database: CounterDatabase, actor: Actor, action: Action, now: number, type: string,
   effect: (device: Row, createdAt: string) => { result: T; entityId: string; payload?: object; replay?: boolean }): T {
   database.exec('BEGIN IMMEDIATE');
   try {
@@ -95,7 +95,7 @@ function operate<T>(database: DatabaseSync, actor: Actor, action: Action, now: n
 }
 
 /** Owner adds a product, optionally with its box barcode and opening stock. */
-export function addProduct(database: DatabaseSync, actor: Actor, product: NewProduct, now = Date.now()): { sku: string } {
+export function addProduct(database: CounterDatabase, actor: Actor, product: NewProduct, now = Date.now()): { sku: string } {
   const name = typeof product.name === 'string' ? product.name.trim() : '';
   if (!product.requestId || !name || name.length > 80) throw new Error('Product name is required (up to 80 characters)');
   if (!Number.isSafeInteger(product.pricePaise) || product.pricePaise <= 0) throw new Error('Enter the selling price before GST');
@@ -143,7 +143,7 @@ export function addProduct(database: DatabaseSync, actor: Actor, product: NewPro
 }
 
 /** Owner links a box barcode to an existing product. Linking the same pair again is a no-op. */
-export function linkBarcode(database: DatabaseSync, actor: Actor, link: { sku: string; barcode: string }, now = Date.now()): void {
+export function linkBarcode(database: CounterDatabase, actor: Actor, link: { sku: string; barcode: string }, now = Date.now()): void {
   const barcode = checkBarcode(link.barcode);
   operate(database, actor, 'product.edit', now, 'barcode.linked', (_device, createdAt) => {
     const existing = database.prepare('SELECT sku FROM product_barcodes WHERE code = ?').get(barcode);
@@ -158,7 +158,7 @@ export function linkBarcode(database: DatabaseSync, actor: Actor, link: { sku: s
 }
 
 /** Owner records stock arriving at this branch. A retry with the same request ID returns the same receipt. */
-export function receiveStock(database: DatabaseSync, actor: Actor, receipt: StockReceipt, now = Date.now()): { receiptId: string } {
+export function receiveStock(database: CounterDatabase, actor: Actor, receipt: StockReceipt, now = Date.now()): { receiptId: string } {
   if (!receipt.requestId) throw new Error('Request ID is required');
   if (!Array.isArray(receipt.lines) || receipt.lines.length === 0 || receipt.lines.length > 200) throw new Error('Add at least one product');
   const skus = new Set<string>();
@@ -206,7 +206,7 @@ export function receiveStock(database: DatabaseSync, actor: Actor, receipt: Stoc
 }
 
 /** Owner or manager corrects stock with a reason. A correction is a new ledger entry; nothing is erased. */
-export function adjustStock(database: DatabaseSync, actor: Actor, adjustment: StockAdjustment, now = Date.now()): { adjustmentId: string } {
+export function adjustStock(database: CounterDatabase, actor: Actor, adjustment: StockAdjustment, now = Date.now()): { adjustmentId: string } {
   const { requestId, sku, quantity, reason } = adjustment;
   const note = adjustment.note?.trim() || null;
   if (!requestId || !sku) throw new Error('Choose the product to correct');
@@ -254,7 +254,7 @@ export function adjustStock(database: DatabaseSync, actor: Actor, adjustment: St
 }
 
 /** Owner-only stock value at weighted average cost. Products whose cost was never entered are listed with a null value. */
-export function stockValue(database: DatabaseSync, actor: Actor, now = Date.now()) {
+export function stockValue(database: CounterDatabase, actor: Actor, now = Date.now()) {
   const device = database.prepare('SELECT branch_id FROM devices').get();
   if (!device || !can(actor, 'stock.value', String(device.branch_id), now)) throw new Error('Not authorized to view stock value');
   const items = database.prepare(`SELECT p.sku, p.name, i.quantity, i.stock_value_paise FROM inventory i JOIN products p ON p.sku = i.sku
@@ -282,7 +282,7 @@ export interface ProductEdit {
 }
 
 /** Owner edits a product. Past bills keep their own snapshot; a price or GST change starts a new price version. */
-export function editProduct(database: DatabaseSync, actor: Actor, edit: ProductEdit, now = Date.now()): { sku: string; priceVersion: number } {
+export function editProduct(database: CounterDatabase, actor: Actor, edit: ProductEdit, now = Date.now()): { sku: string; priceVersion: number } {
   const name = typeof edit.name === 'string' ? edit.name.trim() : '';
   if (!edit.requestId || !edit.sku || !name || name.length > 80) throw new Error('Product name is required (up to 80 characters)');
   if (!Number.isSafeInteger(edit.pricePaise) || edit.pricePaise <= 0) throw new Error('Enter the selling price before GST');

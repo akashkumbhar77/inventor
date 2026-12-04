@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { describeError, type CounterLog } from './log.js';
 import { isRestoreBlocked, markRestoreDetected } from './restore.js';
 import { fetchDeviceState, pullChanges, pushOutbox, SyncHttpError, SyncNetworkError, type SyncTarget } from './sync-client.js';
@@ -25,7 +25,7 @@ const backoff = (failures: number, random: number) => Math.min(5_000 * 2 ** (fai
  * with growing delays while the server is unreachable. Billing never waits for it.
  */
 export function createSyncRunner(options: {
-  database: DatabaseSync;
+  database: CounterDatabase;
   target: () => SyncTarget | null;
   log: CounterLog;
   fetch?: typeof fetch;

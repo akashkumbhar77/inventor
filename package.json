@@ -65,6 +65,7 @@
     "@nestjs/common": "^12.6.0",
     "@nestjs/core": "^12.6.0",
     "@nestjs/platform-express": "^12.6.0",
+    "better-sqlite3-multiple-ciphers": "^13.2.0",
     "lucide-react": "^1.77.0",
     "pg": "^8.23.1",
     "react": "^19.3.1",
@@ -83,8 +84,11 @@
       "desktop-dist/**",
       "app/dist/**",
       "config/shop-profile.json",
-      "!**/node_modules/{@nestjs,@anthropic-ai,@fontsource,react,react-dom,lucide-react,rxjs,reflect-metadata,pg,pg-*,pgpass,postgres-*,split2,xtend}/**"
+      "!**/node_modules/{@nestjs,@anthropic-ai,@fontsource,react,react-dom,lucide-react,rxjs,reflect-metadata,pg,pg-*,pgpass,postgres-*,split2,xtend}/**",
+      "!**/node_modules/better-sqlite3-multiple-ciphers/{deps,src,binding.gyp}{,/**}",
+      "!**/node_modules/better-sqlite3-multiple-ciphers/prebuilds/{linux,linuxmusl}-*.node"
     ],
+    "npmRebuild": false,
     "win": {
       "target": [
         {
@@ -110,5 +114,8 @@
     "toolsets": {
       "nsis": "1.2.1"
     }
+  },
+  "allowScripts": {
+    "better-sqlite3-multiple-ciphers": false
   }
 }

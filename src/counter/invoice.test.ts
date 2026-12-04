@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hashPin } from '../auth/pin.js';
 import type { Actor } from '../domain/permissions.js';
@@ -13,9 +13,9 @@ import { TEST_SHOP } from './test-fixtures.js';
 const NOW = Date.parse('2026-11-28T10:00:00Z');
 const cashier: Actor = { userId: 'user-cashier-a', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 };
 const manager: Actor = { userId: 'user-manager-a', grants: [{ branchId: 'branch-a', role: 'manager' }], authenticatedAt: NOW - 60_000 };
-const open: DatabaseSync[] = [];
+const open: CounterDatabase[] = [];
 
-function seeded(): DatabaseSync {
+function seeded(): CounterDatabase {
   const database = openCounterDatabase(':memory:');
   open.push(database);
   database.exec(`
@@ -29,7 +29,7 @@ function seeded(): DatabaseSync {
   return database;
 }
 
-const sell = (database: DatabaseSync, checkoutId: string, customer?: { name?: string; mobile?: string; whatsappConsent?: boolean }) =>
+const sell = (database: CounterDatabase, checkoutId: string, customer?: { name?: string; mobile?: string; whatsappConsent?: boolean }) =>
   completeSale(database, manager, { checkoutId, branchId: 'branch-a', lines: [{ sku: 'DEMO-CABLE-01', quantity: 2, discountPaise: 1800 }], payment: { method: 'upi' }, customer }, NOW);
 
 afterEach(() => open.splice(0).forEach(database => database.close()));

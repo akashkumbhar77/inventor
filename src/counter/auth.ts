@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { verifyPin } from '../auth/pin.js';
 import { isSessionValid, type Actor, type BranchGrant } from '../domain/permissions.js';
 
@@ -19,7 +19,7 @@ export interface CachedUser {
 }
 
 /** Stores or refreshes a user from the central service. A fresh online verification clears any lockout. */
-export function cacheUser(database: DatabaseSync, user: CachedUser): void {
+export function cacheUser(database: CounterDatabase, user: CachedUser): void {
   database.prepare(`
     INSERT INTO users (id, name, pin_hash, grants, online_verified_at, active) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT (id) DO UPDATE SET name = excluded.name, pin_hash = excluded.pin_hash, grants = excluded.grants,
@@ -28,17 +28,17 @@ export function cacheUser(database: DatabaseSync, user: CachedUser): void {
 }
 
 /** Names for the sign-in screen (tap your name, then enter your PIN). Never returns PIN material. */
-export function listSignInUsers(database: DatabaseSync): { id: string; name: string }[] {
+export function listSignInUsers(database: CounterDatabase): { id: string; name: string }[] {
   return database.prepare('SELECT id, name FROM users WHERE active = 1 ORDER BY name').all()
     .map(row => ({ id: String(row.id), name: String(row.name) }));
 }
 
-const audit = (database: DatabaseSync, userId: string, action: string, now: number) =>
+const audit = (database: CounterDatabase, userId: string, action: string, now: number) =>
   database.prepare('INSERT INTO audit_events (id, user_id, action, entity_id, created_at) VALUES (?, ?, ?, ?, ?)')
     .run(randomUUID(), userId, action, userId, new Date(now).toISOString());
 
 /** Offline PIN sign-in against the cached user. Failed attempts are committed even though the call rejects. */
-export async function signIn(database: DatabaseSync, userId: string, pin: string, now: number): Promise<Actor> {
+export async function signIn(database: CounterDatabase, userId: string, pin: string, now: number): Promise<Actor> {
   const device = database.prepare('SELECT last_seen_at, test_mode FROM devices').get();
   if (!device) throw new Error('Counter is not provisioned');
   if (now < Number(device.last_seen_at)) throw new Error('Counter clock is behind its last recorded time; correct the clock and sign in online');

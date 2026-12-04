@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { PGlite } from '@electric-sql/pglite';
 import type { INestApplication, LoggerService } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -28,7 +28,7 @@ const silent: LoggerService = { log() {}, warn() {}, error() {} };
 
 let server: PGlite;
 let application: INestApplication;
-let counter: DatabaseSync;
+let counter: CounterDatabase;
 let target: SyncTarget | null;
 let timers: { run: () => void; ms: number; cancelled: boolean }[];
 let logs: { level: LogLevel; event: string; fields: Record<string, unknown> }[];

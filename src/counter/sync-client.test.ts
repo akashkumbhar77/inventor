@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { PGlite } from '@electric-sql/pglite';
 import type { INestApplication, LoggerService } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -17,7 +17,7 @@ const silent: LoggerService = { log() {}, warn() {}, error() {} };
 
 let server: PGlite;
 let application: INestApplication;
-let counter: DatabaseSync;
+let counter: CounterDatabase;
 let target: SyncTarget;
 
 function sell(count: number, customer?: { name: string; mobile: string; whatsappConsent: true }) {

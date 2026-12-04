@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import type { Actor } from '../domain/permissions.js';
 import { can } from '../domain/permissions.js';
 import { syncDeviceId } from './provision.js';
@@ -16,7 +16,7 @@ export interface ReturnRequest {
   lines: readonly ReturnLineRequest[];
 }
 
-export function recordReturn(database: DatabaseSync, actor: Actor, request: ReturnRequest, now = Date.now()): { returnId: string } {
+export function recordReturn(database: CounterDatabase, actor: Actor, request: ReturnRequest, now = Date.now()): { returnId: string } {
   if (!request.requestId || !request.checkoutId) throw new Error('Return request and original bill are required');
   if (!Array.isArray(request.lines) || request.lines.length === 0 || request.lines.length > 200) throw new Error('Add at least one return line');
   const lines = request.lines.map(line => {

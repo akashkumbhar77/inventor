@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { CounterDatabase, isPlaintextDatabase } from '../counter/sqlite.js';
 import { _electron as electron, type Page } from 'playwright';
 import { DEV_IMEIS, seedDevCounter } from '../counter/dev-seed.js';
 import { TEST_SHOP } from '../counter/test-fixtures.js';
 import { financialYear } from '../domain/gst.js';
+import { readDatabaseKey } from './test-database-key.js';
 
 const profile = mkdtempSync(join(tmpdir(), 'stockroom-counter-'));
 const shopFile = join(profile, 'shop.json');
@@ -270,9 +271,14 @@ try {
   await again.getByRole('button', { name: new RegExp(expectedInvoice) }).click();
   await again.getByTestId('invoice-net').filter({ hasText: '₹684.40' }).waitFor();
   await again.getByRole('button', { name: 'Back to billing' }).click();
+  const key = await readDatabaseKey(application, profile);
   await application.close();
 
-  const database = new DatabaseSync(join(profile, 'counter.db'), { readOnly: true });
+  // At rest the database is encrypted: the seed wrote it unencrypted, and the first start encrypted it in place.
+  assert.equal(isPlaintextDatabase(join(profile, 'counter.db')), false, 'counter.db is encrypted at rest');
+  assert.throws(() => new CounterDatabase(join(profile, 'counter.db'), { readOnly: true }).prepare('SELECT 1 FROM users').get(), /not a database|file is not a database/i);
+  assert.throws(() => new CounterDatabase(join(profile, 'counter.db'), { readOnly: true, key: Buffer.alloc(32, 7) }), /cannot be unlocked/);
+  const database = new CounterDatabase(join(profile, 'counter.db'), { readOnly: true, key });
   const failed = database.prepare("SELECT COUNT(*) AS n FROM audit_events WHERE action = 'signin.failed'").get()!.n;
   const sequences = database.prepare('SELECT sequence FROM outbox ORDER BY sequence').all().map(row => Number(row.sequence));
   const phoneValue = database.prepare("SELECT (SELECT stock_value_paise FROM inventory WHERE sku = 'DEMO-PHONE-01') AS value, (SELECT sum(cost_paise) FROM serial_units WHERE sku = 'DEMO-PHONE-01' AND status = 'in_stock') AS own").get()!;
@@ -297,8 +303,10 @@ try {
     await connect.getByRole('button', { name: 'Connect' }).click();
     await connect.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
     assert.equal(await first.getByRole('heading', { name: 'Who is billing?' }).count(), 0);
+    const freshKey = await readDatabaseKey(application, freshProfile);
     await application.close();
-    const fresh = new DatabaseSync(join(freshProfile, 'counter.db'), { readOnly: true });
+    assert.equal(isPlaintextDatabase(join(freshProfile, 'counter.db')), false, 'a new counter database is encrypted from the start');
+    const fresh = new CounterDatabase(join(freshProfile, 'counter.db'), { readOnly: true, key: freshKey });
     const devices = fresh.prepare('SELECT COUNT(*) AS n FROM devices').get()!.n;
     const pending = fresh.prepare("SELECT value FROM sync_state WHERE key = 'pending_device_id'").get();
     fresh.close();

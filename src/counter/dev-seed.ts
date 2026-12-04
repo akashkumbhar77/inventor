@@ -28,7 +28,7 @@ export const DEV_IMEIS = ['100000000000108', '100000000000116', '100000000000124
 
 export async function seedDevCounter(profileDir: string, now = Date.now()): Promise<'seeded' | 'refreshed'> {
   mkdirSync(profileDir, { recursive: true });
-  const database = openCounterDatabase(join(profileDir, 'counter.db'), now);
+  const database = openCounterDatabase(join(profileDir, 'counter.db'), { now });
   try {
     const provisioned = database.prepare('SELECT COUNT(*) AS n FROM devices').get()!.n !== 0;
     if (provisioned) {

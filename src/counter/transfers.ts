@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import type { Actor } from '../domain/permissions.js';
 import { can } from '../domain/permissions.js';
 import { syncDeviceId } from './provision.js';
@@ -11,7 +11,7 @@ export interface DispatchRequest {
   sku: string;
   quantity: number;
 }
-export function listTransfers(database: DatabaseSync) {
+export function listTransfers(database: CounterDatabase) {
   return database.prepare(`SELECT id, source_branch_id, destination_branch_id, sku, quantity, status, accepted_quantity, short_quantity, dispatched_at, received_at
     FROM transfers ORDER BY dispatched_at DESC`).all().map(row => ({
       transferId: String(row.id), sourceBranchId: String(row.source_branch_id), destinationBranchId: String(row.destination_branch_id),
@@ -26,7 +26,7 @@ export interface ReceiveRequest {
   acceptedQuantity: number;
 }
 
-export function dispatchTransfer(database: DatabaseSync, actor: Actor, request: DispatchRequest, now = Date.now()) {
+export function dispatchTransfer(database: CounterDatabase, actor: Actor, request: DispatchRequest, now = Date.now()) {
   if (!request.requestId || !request.destinationBranchId || !request.sku) throw new Error('Transfer destination and product are required');
   if (!Number.isSafeInteger(request.quantity) || request.quantity <= 0) throw new Error('Transfer quantity must be positive');
 
@@ -73,7 +73,7 @@ export function dispatchTransfer(database: DatabaseSync, actor: Actor, request: 
   }
 }
 
-export function receiveTransfer(database: DatabaseSync, actor: Actor, request: ReceiveRequest, now = Date.now()) {
+export function receiveTransfer(database: CounterDatabase, actor: Actor, request: ReceiveRequest, now = Date.now()) {
   if (!request.requestId || !request.transferId) throw new Error('Receipt request and transfer are required');
   if (!Number.isSafeInteger(request.acceptedQuantity) || request.acceptedQuantity < 0) throw new Error('Accepted quantity must be a whole number');
 

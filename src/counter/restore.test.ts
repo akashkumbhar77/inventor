@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import type { INestApplication, LoggerService } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hashPin } from '../auth/pin.js';
@@ -28,30 +28,30 @@ let closeServer: () => Promise<void>;
 let application: INestApplication;
 let url: string;
 let dir: string;
-let open: DatabaseSync[];
+let open: CounterDatabase[];
 let sales: number;
 let clock: number;
 /** One clock that only moves forward: the counter refuses times earlier than it has already seen. */
 const tick = () => (clock += 1000);
 
 const code = async () => (await createEnrolmentCode(server, { branchId: 'branch-a', ownerId: '00000000-0000-0000-0000-0000000000aa', now: new Date() })).code;
-function counterAt(path: string): DatabaseSync {
-  const database = openCounterDatabase(path, NOW);
+function counterAt(path: string): CounterDatabase {
+  const database = openCounterDatabase(path, { now: NOW });
   open.push(database);
   return database;
 }
-function sell(counter: DatabaseSync, sku = 'A-000001') {
+function sell(counter: CounterDatabase, sku = 'A-000001') {
   sales += 1;
   return completeSale(counter, owner, { checkoutId: `c-${sales}`, branchId: 'branch-a', lines: [{ sku, quantity: 1 }], payment: { method: 'upi' } }, tick());
 }
-const product = (counter: DatabaseSync, name: string) =>
+const product = (counter: CounterDatabase, name: string) =>
   addProduct(counter, owner, { requestId: `p-${name}`, name, pricePaise: 29900, gstRateBp: 1800, hsnCode: '8544', openingQuantity: 20, costPaise: 12000 }, tick()).sku;
-const sync = async (counter: DatabaseSync, target: SyncTarget) => {
+const sync = async (counter: CounterDatabase, target: SyncTarget) => {
   const runner = createSyncRunner({ database: counter, target: () => target, log: () => {}, now: () => NOW, schedule: () => null, cancel: () => {} });
   await runner.syncNow();
   return runner.status();
 };
-const backup = (counter: DatabaseSync, name: string) => {
+const backup = (counter: CounterDatabase, name: string) => {
   const path = join(dir, name);
   counter.exec(`VACUUM INTO '${path}'`);
   return path;
@@ -60,7 +60,7 @@ const serverDevice = async (id: string) => (await server.query<{ last_sequence: 
 const issues = async () => (await server.query<{ device_id: string; kind: string; cause: string; status: string; detail: string }>('SELECT device_id, kind, cause, status, detail FROM sync_issue ORDER BY created_at')).rows;
 
 /** A counter connected to the server the normal way. */
-async function connectedCounter(path: string): Promise<{ counter: DatabaseSync; target: SyncTarget }> {
+async function connectedCounter(path: string): Promise<{ counter: CounterDatabase; target: SyncTarget }> {
   const counter = counterAt(path);
   counter.exec("INSERT INTO devices (id, branch_id, branch_code) VALUES ('device-1', 'branch-a', 'A')");
   const { secret } = await enrolCounter({ url, deviceId: 'device-1', branchId: 'branch-a', code: await code(), appVersion: '0.1.0', localLastSequence: 0 });

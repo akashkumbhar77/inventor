@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { isEmail, type BillEmail } from './email.js';
 import type { Actor } from '../domain/permissions.js';
 import { listSignInUsers, signIn } from './auth.js';
@@ -19,7 +19,7 @@ import { importProductCsv, previewProductCsv } from './catalog-csv.js';
  * Grants are read at sign-in; sync must clear the session when it deactivates or changes the signed-in user.
  * Not yet exposed over IPC; that lands with the sign-in screen.
  */
-export function createCounterSession(database: DatabaseSync, shop: ShopProfile, clock: () => number = Date.now) {
+export function createCounterSession(database: CounterDatabase, shop: ShopProfile, clock: () => number = Date.now) {
   let actor: Actor | null = null;
   let signingIn = false;
   const requireActor = (): Actor => {

@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { amountInIndianWords, formatInvoiceAmount } from '../domain/amount-words.js';
 import type { Payment } from './sale.js';
 
@@ -63,7 +63,7 @@ export interface InvoiceView {
 }
 
 /** Sellable products at this counter's branch, cheapest query the billing screen needs. */
-export function listCatalog(database: DatabaseSync): CatalogItem[] {
+export function listCatalog(database: CounterDatabase): CatalogItem[] {
   return database.prepare(`
     SELECT p.sku, p.name, p.price_paise, p.gst_rate_bp, p.hsn_code, p.serial_tracked, p.imeis_per_unit, p.price_version, coalesce(i.quantity, 0) AS stock,
       (SELECT group_concat(b.code, ',') FROM product_barcodes b WHERE b.sku = p.sku) AS barcodes
@@ -87,7 +87,7 @@ export interface RecentBill {
 }
 
 /** The last bills saved at this counter's branch, newest first by save order (not by clock, which may be wrong). */
-export function listRecentBills(database: DatabaseSync, limit = 20): RecentBill[] {
+export function listRecentBills(database: CounterDatabase, limit = 20): RecentBill[] {
   return database.prepare(`
     SELECT s.id, s.checkout_id, s.invoice_number, s.created_at, s.total_paise, s.customer_name FROM sales s JOIN devices d ON d.branch_id = s.branch_id
     WHERE s.invoice_number IS NOT NULL ORDER BY s.rowid DESC LIMIT ?`).all(limit)
@@ -98,7 +98,7 @@ export function listRecentBills(database: DatabaseSync, limit = 20): RecentBill[
 }
 
 /** Reads a stored sale back as an invoice. Only sales made at this counter's branch are returned. */
-export function getInvoice(database: DatabaseSync, saleId: string): InvoiceView {
+export function getInvoice(database: CounterDatabase, saleId: string): InvoiceView {
   const sale = database.prepare(`
     SELECT s.id, s.invoice_number, s.created_at, s.test_bill, s.customer_name, c.mobile, s.total_paise,
       s.payment_method, s.tendered_paise, s.change_paise

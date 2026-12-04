@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { financialYear, gstLine, invoiceNumber } from '../domain/gst.js';
 import { looksLikeImei } from '../domain/barcode.js';
 import { can, maxDiscountBasisPoints, type Actor } from '../domain/permissions.js';
@@ -87,7 +87,7 @@ function validate(request: SaleRequest): void {
  * Atomically records a sale: sale + line snapshots, stock deductions, movements, audit event and sync outbox entry.
  * Retrying with the same checkout ID and contents returns the original sale without a second effect.
  */
-export function completeSale(database: DatabaseSync, actor: Actor, request: SaleRequest, now = Date.now()): SaleResult {
+export function completeSale(database: CounterDatabase, actor: Actor, request: SaleRequest, now = Date.now()): SaleResult {
   validate(request);
   if (!can(actor, 'sale.create', request.branchId, now)) throw new Error('Not authorized to sell at this branch, or the sign-in has expired');
   if (request.lines.some(line => (line.discountPaise ?? 0) > 0) && !can(actor, 'sale.discount', request.branchId, now)) throw new Error('Not authorized to give discounts');

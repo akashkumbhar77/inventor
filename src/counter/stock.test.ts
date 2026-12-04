@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Actor } from '../domain/permissions.js';
 import { openCounterDatabase } from './database.js';
@@ -13,9 +13,9 @@ const owner: Actor = { userId: 'user-owner', grants: [{ branchId: 'branch-a', ro
 const inventoryLead: Actor = { userId: 'user-inventory-lead', grants: [{ branchId: 'branch-a', role: 'inventory_lead' }], authenticatedAt: NOW - 60_000 };
 const cashier: Actor = { userId: 'user-cashier', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 };
 const EAN = '4006381333931';
-const open: DatabaseSync[] = [];
+const open: CounterDatabase[] = [];
 
-function seeded(): DatabaseSync {
+function seeded(): CounterDatabase {
   const database = openCounterDatabase(':memory:');
   open.push(database);
   database.exec(`
@@ -28,8 +28,8 @@ function seeded(): DatabaseSync {
 const charger = (overrides: Partial<NewProduct> = {}): NewProduct => ({
   requestId: 'req-1', name: 'Demo 20 W charger', pricePaise: 79900, gstRateBp: 1800, hsnCode: '8504', barcode: EAN, openingQuantity: 5, costPaise: 60000, ...overrides,
 });
-const count = (database: DatabaseSync, table: string) => Number(database.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n);
-const stock = (database: DatabaseSync, sku: string) => database.prepare('SELECT quantity FROM inventory WHERE sku = ?').get(sku)?.quantity;
+const count = (database: CounterDatabase, table: string) => Number(database.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n);
+const stock = (database: CounterDatabase, sku: string) => database.prepare('SELECT quantity FROM inventory WHERE sku = ?').get(sku)?.quantity;
 
 afterEach(() => open.splice(0).forEach(database => database.close()));
 
@@ -111,13 +111,13 @@ describe('sync sequence', () => {
 
 // Fictional IMEIs (Luhn-valid), never real devices.
 const IMEI = ['100000000000017', '100000000000025', '100000000000033', '100000000000041', '100000000000058', '100000000000066', '100000000000074', '100000000000082'];
-const value = (database: DatabaseSync, sku: string) => database.prepare('SELECT quantity, stock_value_paise FROM inventory WHERE sku = ?').get(sku);
+const value = (database: CounterDatabase, sku: string) => database.prepare('SELECT quantity, stock_value_paise FROM inventory WHERE sku = ?').get(sku);
 /** Phones: stock value must always equal the sum of the in-stock phones' own costs, and quantity their count. */
-const phoneInvariant = (database: DatabaseSync, sku: string) => {
+const phoneInvariant = (database: CounterDatabase, sku: string) => {
   const units = database.prepare("SELECT COUNT(*) AS n, coalesce(sum(cost_paise), 0) AS cost FROM serial_units WHERE sku = ? AND status = 'in_stock'").get(sku)!;
   expect(value(database, sku)).toEqual({ quantity: units.n, stock_value_paise: units.cost });
 };
-const phoneProduct = (database: DatabaseSync, imeisPerUnit: 1 | 2 = 2, requestId = 'phone') =>
+const phoneProduct = (database: CounterDatabase, imeisPerUnit: 1 | 2 = 2, requestId = 'phone') =>
   addProduct(database, owner, charger({ requestId, name: 'Demo phone', barcode: undefined, openingQuantity: 0, costPaise: undefined, serialTracked: true, imeisPerUnit }), NOW).sku;
 
 describe('weighted average stock value', () => {
@@ -221,12 +221,12 @@ describe('migration 6', () => {
     const { mkdtempSync, rmSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
-    const { DatabaseSync } = await import('node:sqlite');
+    const { CounterDatabase } = await import('./sqlite.js');
     const { MIGRATIONS } = await import('./database.js');
     const dir = mkdtempSync(join(tmpdir(), 'counter-'));
     try {
       const path = join(dir, 'counter.db');
-      const v5 = new DatabaseSync(path);
+      const v5 = new CounterDatabase(path);
       v5.exec('PRAGMA foreign_keys = ON;');
       for (const migration of MIGRATIONS.slice(0, 5)) v5.exec(migration as string);
       v5.exec(`PRAGMA user_version = 5;
