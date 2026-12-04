@@ -230,11 +230,11 @@ try {
   await page.getByText('This phone is already on the bill.').waitFor();
   await page.getByRole('button', { name: 'UPI' }).click();
   await page.getByRole('button', { name: /Complete sale/ }).click();
-  await page.getByText(`IMEI ${DEV_IMEIS[6]} / ${DEV_IMEIS[7]}`).waitFor();
+  await page.getByText(`IMEI NO.: ${DEV_IMEIS[6]} / ${DEV_IMEIS[7]}`).waitFor();
   await page.getByRole('button', { name: 'New bill' }).click();
   await page.getByRole('button', { name: 'Recent bills' }).click();
   await page.getByRole('button', { name: /\/0002 / }).click(); // reprint shows the IMEIs too
-  await page.getByText(`IMEI ${DEV_IMEIS[6]} / ${DEV_IMEIS[7]}`).waitFor();
+  await page.getByText(`IMEI NO.: ${DEV_IMEIS[6]} / ${DEV_IMEIS[7]}`).waitFor();
   await page.getByRole('button', { name: 'Back to billing' }).click();
   await page.getByRole('button', { name: 'Back to products' }).click();
   await page.getByRole('heading', { name: 'Current bill' }).click();

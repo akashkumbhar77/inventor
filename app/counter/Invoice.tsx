@@ -4,61 +4,111 @@ import type { InvoiceView, ShopProfile } from './api.js';
 const amount = formatInvoiceAmount;
 const percent = (bp: number) => `${bp / 100}%`;
 
-/** Printable bill laid out like the shop's paper bill. Test bills are never headed "Tax Invoice". */
+/**
+ * Printable A5 bill in the shop's own layout (template supplied by the shop, 2026-12-04).
+ * SP is the unit selling price before GST and RATE the GST rate. Customer address and battery, charger and accessory
+ * numbers are not recorded, so they are left off (decided 2026-12-04). Test bills carry a stamp and are never headed
+ * "Tax Invoice"; a live bill is headed "TAX INVOICE" only once tax invoices are switched on.
+ */
 export function InvoiceSheet({ invoice, shop }: { invoice: InvoiceView; shop: ShopProfile }) {
-  const date = new Date(invoice.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const date = new Date(invoice.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric' });
+  const [left, right] = shop.blessings ?? [];
   return (
     <article className="invoice-sheet" aria-label={`Bill ${invoice.invoiceNumber}`}>
-      {invoice.testBill && <p className="test-stamp">TEST BILL – NOT VALID</p>}
-      <header className="invoice-head">
-        <div>
-          <h2>{shop.name}</h2>
-          <p className="invoice-tagline">{shop.tagline}</p>
-          <p>{shop.address}</p>
-          <p>{shop.proprietor} · M. {shop.phone}</p>
+      <div>
+        {invoice.testBill && <p className="test-stamp">TEST BILL – NOT VALID</p>}
+        <div className="inv-top-meta">
+          <span>{left}</span>
+          <span>{right}</span>
+          <span className="inv-proprietor">{shop.proprietor}<br />M.: {shop.phone}</span>
         </div>
-        <dl>
-          <dt>{invoice.title} No.</dt><dd data-testid="invoice-number">{invoice.invoiceNumber}</dd>
-          <dt>Date</dt><dd>{date}</dd>
-          <dt>GSTIN</dt><dd>{shop.gstin}</dd>
-        </dl>
-      </header>
-      <p className="invoice-customer">M/s. {invoice.customerName ?? '—'}{invoice.customerMobile && ` · Mob. ${invoice.customerMobile}`}</p>
-      <table className="invoice-table">
+        <div className="inv-brand-row">
+          {shop.logoText && <div className="inv-logo-badge">{shop.logoText}</div>}
+          <div className="inv-shop-details">
+            <h2 className="inv-shop-name">{shop.name}</h2>
+            {shop.tagline && <div className="inv-tagline">{shop.tagline}</div>}
+          </div>
+        </div>
+        <div className="inv-address">{shop.address}</div>
+        {invoice.title === 'Tax Invoice' && <div className="inv-doc-title">TAX INVOICE</div>}
+
+        <div className="inv-customer-grid">
+          <div className="inv-cust-left">
+            <div className="inv-field-line"><span className="inv-lbl">M/s.</span><span className="inv-val">{invoice.customerName ?? ''}</span></div>
+            <div className="inv-field-line"><span className="inv-lbl">Mob.</span><span className="inv-val">{invoice.customerMobile ?? ''}</span></div>
+          </div>
+          <div className="inv-cust-right">
+            <div><strong>BILL NO. :</strong> <span className="inv-bill-no" data-testid="invoice-number">{invoice.invoiceNumber}</span></div>
+            <div><strong>Date :</strong> {date}</div>
+          </div>
+        </div>
+      </div>
+
+      <table className="inv-items">
         <thead>
-          <tr><th>No.</th><th>Description of goods</th><th>HSN</th><th>SP</th><th>Qty</th><th>GST</th><th>Disc. ₹</th><th>Taxable</th><th>CGST</th><th>SGST</th><th>Amount</th></tr>
+          <tr>
+            <th style={{ width: '4%' }}>No.</th>
+            <th style={{ width: '29%' }}>DESCRIPTION OF GOODS</th>
+            <th style={{ width: '8%' }}>HSN CODE</th>
+            <th style={{ width: '9%' }}>SP</th>
+            <th style={{ width: '5%' }}>QTY.</th>
+            <th style={{ width: '6%' }}>RATE</th>
+            <th style={{ width: '7%' }}>DISC.Rs.</th>
+            <th style={{ width: '9%' }}>TAX AMT</th>
+            <th style={{ width: '6%' }}>CGST</th>
+            <th style={{ width: '6%' }}>SGST</th>
+            <th style={{ width: '11%' }}>AMOUNT</th>
+          </tr>
         </thead>
         <tbody>
           {invoice.lines.map(line => (
             <tr key={line.lineNo}>
-              <td>{line.lineNo}</td><td>{line.name}{line.imeis.map(phone => <div key={phone.imei} className="invoice-imei">IMEI {phone.imei}{phone.imei2 && ` / ${phone.imei2}`}</div>)}</td><td>{line.hsnCode}</td><td className="num">{amount(line.pricePaise)}</td>
-              <td className="num">{line.quantity}</td><td className="num">{percent(line.gstRateBp)}</td><td className="num">{amount(line.discountPaise)}</td>
-              <td className="num">{amount(line.taxablePaise)}</td><td className="num">{amount(line.cgstPaise)}</td><td className="num">{amount(line.sgstPaise)}</td>
-              <td className="num">{amount(line.amountPaise)}</td>
+              <td className="ctr">{line.lineNo}.</td>
+              <td>
+                <ul className="inv-desc">
+                  {line.imeis.length > 0 ? <li><strong>MODEL NO.:</strong> {line.name}</li> : <li>{line.name}</li>}
+                  {line.imeis.map(phone => <li key={phone.imei}><strong>IMEI NO.:</strong> {phone.imei}{phone.imei2 && ` / ${phone.imei2}`}</li>)}
+                </ul>
+              </td>
+              <td className="ctr">{line.hsnCode}</td>
+              <td className="num">{amount(line.pricePaise)}</td>
+              <td className="ctr">{line.quantity}</td>
+              <td className="ctr">{percent(line.gstRateBp)}</td>
+              <td className="num">{amount(line.discountPaise)}</td>
+              <td className="num">{amount(line.taxablePaise)}</td>
+              <td className="num">{amount(line.cgstPaise)}</td>
+              <td className="num">{amount(line.sgstPaise)}</td>
+              <td className="num"><strong>{amount(line.amountPaise)}</strong></td>
             </tr>
           ))}
+          {/* Fills the rest of the page so the column lines run down to the footer, as on the paper bill. */}
+          <tr className="inv-filler" aria-hidden="true">{Array.from({ length: 11 }, (_, index) => <td key={index} />)}</tr>
         </tbody>
-        <tfoot>
-          <tr>
-            <td colSpan={6}>Total</td><td className="num">{amount(invoice.totals.discountPaise)}</td><td className="num">{amount(invoice.totals.taxablePaise)}</td>
-            <td className="num">{amount(invoice.totals.cgstPaise)}</td><td className="num">{amount(invoice.totals.sgstPaise)}</td><td className="num">{amount(invoice.totals.amountPaise)}</td>
-          </tr>
-        </tfoot>
       </table>
-      <div className="invoice-foot">
-        <div>
-          <p><strong>Rs. in words:</strong> {invoice.amountInWords}</p>
-          <p>Paid by {invoice.payment.method.toUpperCase()}
-            {invoice.payment.tenderedPaise !== null && ` · Received ₹${amount(invoice.payment.tenderedPaise)} · Change ₹${amount(invoice.payment.changePaise)}`}</p>
-          <ul>{shop.terms.map(term => <li key={term}>{term}</li>)}</ul>
+
+      <div>
+        <div className="inv-footer-top">
+          <div className="inv-terms">
+            <div className="inv-gst-no">GST No.: {shop.gstin}</div>
+            <ul className="inv-terms-list">{shop.terms.map(term => <li key={term}>{term}</li>)}</ul>
+          </div>
+          <div className="inv-net">
+            <div className="inv-net-label">NET AMOUNT</div>
+            <div className="inv-net-value"><strong data-testid="invoice-net">₹{amount(invoice.totals.amountPaise)}</strong></div>
+          </div>
         </div>
-        <div className="invoice-net">
-          <span>NET AMOUNT</span>
-          <strong data-testid="invoice-net">₹{amount(invoice.totals.amountPaise)}</strong>
-          <p>For {shop.name}</p>
+        <div className="inv-footer-bottom">
+          <div className="inv-words-sign">
+            {shop.returnPolicy && <div className="inv-no-return">{shop.returnPolicy}</div>}
+            <div className="inv-words"><strong>Rs. in Words:</strong> {invoice.amountInWords}</div>
+            <div className="inv-sig-row"><span>Thanks !</span><span>Customer&apos;s Signature</span></div>
+          </div>
+          <div className="inv-auth-sign">
+            <div className="inv-for-shop">For {shop.name}</div>
+            <div className="inv-signatory">Authorised Signatory</div>
+          </div>
         </div>
       </div>
-      <p className="invoice-sign">Customer's signature</p>
     </article>
   );
 }

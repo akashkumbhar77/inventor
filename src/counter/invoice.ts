@@ -12,6 +12,12 @@ export interface ShopProfile {
   proprietor: string;
   gstin: string;
   terms: string[];
+  /** Printed at the top corners of the bill, e.g. "|| Om Sai ||". */
+  blessings?: string[];
+  /** Short text in the round logo badge. */
+  logoText?: string;
+  /** Printed in red above the amount in words. */
+  returnPolicy?: string;
 }
 
 export interface CatalogItem {

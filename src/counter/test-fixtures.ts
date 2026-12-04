@@ -9,4 +9,7 @@ export const TEST_SHOP: ShopProfile = {
   proprietor: 'Demo Owner',
   gstin: '27AAAPZ1234C1Z0',
   terms: ['Test terms only.'],
+  blessings: ['|| Test ||', '|| Only ||'],
+  logoText: 'DMS',
+  returnPolicy: 'Test return policy.',
 };
