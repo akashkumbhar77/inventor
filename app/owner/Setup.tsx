@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Brand } from './Brand.js';
 import { ownerApi } from './api.js';
 
 /** First setup or recovery: password plus an authenticator app, confirmed by one working code. */
@@ -33,6 +34,7 @@ export function Setup({ token, onDone }: { token: string; onDone: () => void }) 
     return (
       <main className="center">
         <section className="card">
+          <Brand />
           <h1>All set</h1>
           <p>Your password and authenticator are ready. Sign in with them from now on.</p>
           <button type="button" className="primary" onClick={onDone}>Go to sign-in</button>
@@ -43,6 +45,7 @@ export function Setup({ token, onDone }: { token: string; onDone: () => void }) 
   return (
     <main className="center">
       <form className="card wide" aria-label="Set up owner sign-in" onSubmit={event => { event.preventDefault(); void submit(); }}>
+        <Brand />
         <h1>Set up owner sign-in</h1>
         {!offer && !error && <p>Checking the link…</p>}
         {offer && (

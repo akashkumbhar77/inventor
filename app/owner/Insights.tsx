@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Download } from 'lucide-react';
+import { Download, Sparkles, TrendingDown, TrendingUp, Minus } from 'lucide-react';
 import { AnswerChart, BusyHours } from '../views/InsightsView.js';
 import { RankedBars, StackedColumnChart } from '../views/Charts.js';
 import { maxSpeechSeconds } from '../../src/demo/speech.js';
@@ -11,6 +11,10 @@ const NAMES: Record<Branch, string> = { 'branch-a': 'Branch A', 'branch-b': 'Bra
 const PERIODS = [['today', 'Today'], ['last_7_days', 'Last 7 days'], ['last_30_days', 'Last 30 days']] as const;
 const rupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 const change = (now: number, before: number) => (before === 0 ? (now === 0 ? 'no change' : 'new') : `${now >= before ? '+' : ''}${Math.round(((now - before) / before) * 100)}% vs before`);
+const direction = (now: number, before: number) => (now === before ? 'flat' : now > before ? 'up' : 'down');
+const BRANCH_COLOURS: Record<Branch, string> = { 'branch-a': '#4f46e5', 'branch-b': '#d97706' };
+const SUGGESTIONS = ["What were today's sales?", 'Which products are running low?', 'Compare the two branches this week'];
+const minutesSince = (iso: string | null) => (iso ? (Date.now() - Date.parse(iso)) / 60_000 : Infinity);
 const ago = (iso: string | null) => {
   if (!iso) return 'no counter connected';
   const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
@@ -22,7 +26,7 @@ const canRecord = typeof navigator !== 'undefined' && Boolean(navigator.mediaDev
 function Freshness({ freshness, includesTestBills }: { freshness: Freshness[]; includesTestBills: boolean }) {
   return (
     <div className="freshness" role="note" aria-label="How current these figures are">
-      {freshness.map(item => <span key={item.branchId}><strong>{NAMES[item.branchId]}</strong>: {ago(item.lastSync)}</span>)}
+      {freshness.map(item => <span key={item.branchId}><span className={`status-dot ${minutesSince(item.lastSync) <= 30 ? 'good' : 'wait'}`} aria-hidden="true" /><strong>{NAMES[item.branchId]}</strong>: {ago(item.lastSync)}</span>)}
       {includesTestBills && <span className="badge warn">Includes test bills (testing)</span>}
     </div>
   );
@@ -139,41 +143,79 @@ export function Insights({ onError }: { onError: (error: Error) => void }) {
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
+  const periodLabel = PERIODS.find(([value]) => value === period)![1];
+  const scopeLabel = scope === 'both' ? 'Both branches' : NAMES[scope];
+  const today = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
+  const Trend = ({ now, before }: { now: number; before: number }) => {
+    const dir = direction(now, before);
+    const Icon = dir === 'up' ? TrendingUp : dir === 'down' ? TrendingDown : Minus;
+    return <small className={`kpi-change ${dir}`}><Icon size={14} aria-hidden="true" /> {change(now, before)}</small>;
+  };
+
   return (
     <>
-      <section className="card wide" aria-labelledby="insights-heading">
-        <div className="row">
-          <h2 id="insights-heading">Sales overview</h2>
+      <div className="overview-head">
+        <div>
+          <p>{today} · {scopeLabel}</p>
+          <h1 id="insights-heading">Sales overview</h1>
+        </div>
+        <div className="overview-controls">
           <div className="segmented" role="group" aria-label="Branches">
             {(['both', 'branch-a', 'branch-b'] as const).map(item => <button key={item} type="button" aria-pressed={scope === item} onClick={() => setScope(item)}>{item === 'both' ? 'Both branches' : NAMES[item]}</button>)}
           </div>
           <div className="segmented" role="group" aria-label="Period">
             {PERIODS.map(([value, label]) => <button key={value} type="button" aria-pressed={period === value} onClick={() => setPeriod(value)}>{label}</button>)}
           </div>
-          <button type="button" className="primary" onClick={exportOverview} disabled={overview === null} title="Download overview CSV">
+          <button type="button" onClick={exportOverview} disabled={overview === null} title="Download overview CSV">
             <Download size={16} aria-hidden="true" /> Export CSV
           </button>
         </div>
-        {overview === null ? <p>Loading…</p> : (
-          <>
-            <Freshness freshness={overview.freshness} includesTestBills={overview.includesTestBills} />
-            <div className="chart-grid">
-              <div className="chart-card stat"><h3>Sales</h3><strong data-testid="sales-total">{rupees(overview.current.totalPaise)}</strong><small>{change(overview.current.totalPaise, overview.previous.totalPaise)}</small></div>
-              <div className="chart-card stat"><h3>Bills</h3><strong data-testid="sales-bills">{overview.current.bills}</strong><small>{change(overview.current.bills, overview.previous.bills)}</small></div>
-              <div className="chart-card stat"><h3>Average bill</h3><strong>{rupees(overview.current.averageBillPaise)}</strong><small>{overview.current.units} items sold</small></div>
-              <div className="chart-card wide">
-                <StackedColumnChart title="Daily sales, last 30 days" format={value => rupees(value * 100)} labelEvery={5}
-                  series={[{ name: 'Branch A', color: '#4f46e5' }, { name: 'Branch B', color: '#f59e0b' }]}
-                  points={overview.daily.map(day => ({ label: new Date(`${day.date}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }), values: [day.branchAPaise / 100, day.branchBPaise / 100] }))} />
-              </div>
-              <div className="chart-card">
-                <h3>Top products ({PERIODS.find(([value]) => value === period)![1].toLowerCase()})</h3>
-                <RankedBars title="Top products by sales" format={value => rupees(value)} rows={overview.topProducts.map(item => ({ label: item.name, value: item.revenuePaise, detail: `${item.name}: ${item.units} sold` }))} />
-              </div>
+      </div>
+
+      {overview === null ? <p className="hint">Loading…</p> : (
+        <>
+          <Freshness freshness={overview.freshness} includesTestBills={overview.includesTestBills} />
+          <div className="kpi-grid">
+            <div className="kpi"><span>Sales · {periodLabel}</span><strong data-testid="sales-total">{rupees(overview.current.totalPaise)}</strong><Trend now={overview.current.totalPaise} before={overview.previous.totalPaise} /></div>
+            <div className="kpi"><span>Bills</span><strong data-testid="sales-bills">{overview.current.bills}</strong><Trend now={overview.current.bills} before={overview.previous.bills} /></div>
+            <div className="kpi"><span>Average bill</span><strong>{rupees(overview.current.averageBillPaise)}</strong><small>per bill, {periodLabel.toLowerCase()}</small></div>
+            <div className="kpi"><span>Items sold</span><strong>{overview.current.units}</strong><Trend now={overview.current.units} before={overview.previous.units} /></div>
+          </div>
+
+          <div className="chart-card">
+            <h3 className="chart-title">Daily sales, last 30 days · {scopeLabel}</h3>
+            <StackedColumnChart title="Daily sales, last 30 days" format={value => rupees(value * 100)} labelEvery={5}
+              series={[{ name: 'Branch A', color: BRANCH_COLOURS['branch-a'] }, { name: 'Branch B', color: BRANCH_COLOURS['branch-b'] }]}
+              points={overview.daily.map(day => ({ label: new Date(`${day.date}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }), values: [day.branchAPaise / 100, day.branchBPaise / 100] }))} />
+          </div>
+
+          <div className="panel-row">
+            <div className="chart-card">
+              <h3>Branches · {periodLabel}</h3>
+              <RankedBars title="Sales by branch" format={value => rupees(value)}
+                rows={overview.byBranch.map(item => ({ label: NAMES[item.branch], value: item.totalPaise, color: BRANCH_COLOURS[item.branch], detail: `${NAMES[item.branch]}: ${item.bills} bills` }))} />
             </div>
-          </>
-        )}
-      </section>
+            <div className="chart-card">
+              <h3>Top products · {periodLabel}</h3>
+              {overview.topProducts.length === 0 ? <p className="empty">No sales in this period yet.</p> : (
+                <RankedBars title="Top products by sales" format={value => rupees(value)} rows={overview.topProducts.map(item => ({ label: item.name, value: item.revenuePaise, detail: `${item.name}: ${item.units} sold` }))} />
+              )}
+            </div>
+            <div className="chart-card">
+              <h3>Counters</h3>
+              <ul className="sync-list">
+                {overview.freshness.map(item => (
+                  <li key={item.branchId}>
+                    <strong><span className={`branch-dot ${item.branchId}`} aria-hidden="true" />{NAMES[item.branchId]}</strong>
+                    <span className={minutesSince(item.lastSync) <= 30 ? 'muted' : 'warn'}>{ago(item.lastSync)}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="hint">Figures include what each branch's counter has sent. A counter that is offline sends its bills when it reconnects.</p>
+            </div>
+          </div>
+        </>
+      )}
 
       <section className="card wide" aria-labelledby="busy-heading">
         <div className="row">
@@ -182,24 +224,36 @@ export function Insights({ onError }: { onError: (error: Error) => void }) {
             {(['branch-a', 'branch-b'] as const).map(item => <button key={item} type="button" aria-pressed={branch === item} onClick={() => setBranch(item)}>{NAMES[item]}</button>)}
           </div>
         </div>
-        {report === null ? <p>Loading…</p> : <BusyHours data={report.busyHours} branchName={NAMES[branch]} />}
+        {report === null ? <p className="hint">Loading…</p> : <BusyHours data={report.busyHours} branchName={NAMES[branch]} />}
       </section>
 
       <section className="card wide" aria-labelledby="ask-heading">
-        <h2 id="ask-heading">Ask about sales and stock</h2>
-        <p className="hint">Answers use the counters' synced figures (see the sync times above). Your question and these figures are sent to the AI service (Anthropic) to answer; voice uses Sarvam. Customer details are never sent.</p>
-        <ol className="chat">
-          {turns.map((turn, index) => (
-            <li key={index} className={`chat-turn ${turn.role}`}>
-              <p>{turn.text}</p>
-              {turn.chart && <AnswerChart chart={turn.chart} />}
-              {turn.role === 'assistant' && <button type="button" onClick={() => void readAloud(turn.text)}>Listen</button>}
-            </li>
-          ))}
-        </ol>
+        <div className="row">
+          <h2 id="ask-heading">Ask about sales and stock</h2>
+          <span className="ai-badge"><Sparkles size={16} aria-hidden="true" /> AI assistant</span>
+        </div>
+        <p className="hint">Answers use the counters' synced figures. Your question and these figures are sent to the AI service to answer; voice uses Sarvam. Customer details are never sent.</p>
+        {turns.length === 0 && (
+          <div className="chat-suggestions">
+            <span>Try:</span>
+            {SUGGESTIONS.map(text => <button key={text} type="button" className="chip" disabled={asking} onClick={() => void ask(text)}>{text}</button>)}
+          </div>
+        )}
+        {turns.length > 0 && (
+          <ol className="chat">
+            {turns.map((turn, index) => (
+              <li key={index} className={`chat-turn ${turn.role}`}>
+                <span className="chat-role">{turn.role === 'user' ? 'You' : 'Assistant'}</span>
+                <p>{turn.text}</p>
+                {turn.chart && <AnswerChart chart={turn.chart} />}
+                {turn.role === 'assistant' && <button type="button" className="text-button" onClick={() => void readAloud(turn.text)}>Listen</button>}
+              </li>
+            ))}
+          </ol>
+        )}
         {chatError && <p role="alert" className="error">{chatError}</p>}
-        <form className="row" aria-label="Ask a question" onSubmit={submit}>
-          <input className="grow" aria-label="Question" placeholder="e.g. What were today's sales?" maxLength={2000} value={question} onChange={e => setQuestion(e.target.value)} />
+        <form className="chat-form" aria-label="Ask a question" onSubmit={submit}>
+          <input aria-label="Question" placeholder="e.g. What were today's sales?" maxLength={2000} value={question} onChange={e => setQuestion(e.target.value)} />
           <button type="submit" className="primary" disabled={asking || !question.trim()}>{asking ? 'Thinking…' : 'Ask'}</button>
           {canRecord && <button type="button" onClick={() => void speak()} disabled={asking || voice === 'hearing'}>{voice === 'recording' ? 'Stop' : voice === 'hearing' ? 'Listening…' : 'Speak'}</button>}
         </form>

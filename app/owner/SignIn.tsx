@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Brand } from './Brand.js';
 import { ownerApi, type Owner } from './api.js';
 
 export function SignIn({ onSignedIn }: { onSignedIn: (owner: Owner) => void }) {
@@ -24,6 +25,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: (owner: Owner) => void }) {
   return (
     <main className="center">
       <form className="card" aria-label="Sign in" onSubmit={event => { event.preventDefault(); void submit(); }}>
+        <Brand />
         <h1>Owner sign-in</h1>
         <label className="field">Email<input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required /></label>
         <label className="field">Password<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /></label>

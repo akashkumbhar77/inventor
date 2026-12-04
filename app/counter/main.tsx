@@ -1,6 +1,7 @@
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/600.css';
 import { StrictMode, useCallback, useEffect, useState } from 'react';
+import { LogOut, Package, ReceiptText, Store } from 'lucide-react';
 import { createRoot } from 'react-dom/client';
 import { counterApi, type Capabilities, type CounterShop } from './api.js';
 import { Billing } from './Billing.js';
@@ -31,33 +32,48 @@ function CounterApp() {
 
   if (error) return <main className="signin"><p className="counter-error" role="alert">{error}</p></main>;
   if (!shop) return null;
+  const branchName = shop.branchId === 'branch-b' ? 'Branch B' : shop.branchId === 'branch-a' ? 'Branch A' : 'Not connected yet';
+  const showTabs = user?.canSell === true && hasStock;
+  const title = !shop.provisioned ? 'Connect this counter' : !user ? 'Sign in' : tab === 'stock' || !user.canSell ? 'Stock' : 'Billing';
   return (
-    <>
-      <header className="counter-header no-print">
-        <strong>{shop.name}</strong>
-        {shop.provisioned && shop.testMode && <span className="test-badge">TEST MODE – bills are not valid</span>}
-        {user?.canSell && hasStock && (
-          <nav className="counter-tabs" aria-label="Screens">
-            <button type="button" aria-current={tab === 'billing' ? 'page' : undefined} onClick={() => setTab('billing')}>Billing</button>
-            <button type="button" aria-current={tab === 'stock' ? 'page' : undefined} onClick={() => setTab('stock')}>Stock</button>
+    <div className="app-shell">
+      <aside className="sidebar no-print">
+        <div className="shop-brand">
+          <span className="brand-mark" aria-hidden="true"><Store size={18} /></span>
+          <span><strong>{shop.name.toLowerCase()}</strong><small>Counter · {branchName}</small></span>
+        </div>
+        {showTabs && (
+          <nav className="navigation" aria-label="Screens">
+            <span className="nav-group" aria-hidden="true">Counter</span>
+            <button type="button" aria-current={tab === 'billing' ? 'page' : undefined} onClick={() => setTab('billing')}><ReceiptText size={18} aria-hidden="true" /> Billing</button>
+            <button type="button" aria-current={tab === 'stock' ? 'page' : undefined} onClick={() => setTab('stock')}><Package size={18} aria-hidden="true" /> Stock</button>
           </nav>
         )}
-        {shop.provisioned && <SyncStatus signedIn={user !== null} canConnect={user?.canManageDevices === true} onSessionEnded={onSessionEnded} onSynced={loadShop} />}
         {user && (
-          <span className="counter-user">
-            {user.name}
-            <button type="button" onClick={() => void counterApi.signOut().then(() => setUser(null))}>Sign out</button>
-          </span>
+          <div className="sidebar-user">
+            <span>Signed in<strong>{user.name}</strong></span>
+            <button type="button" onClick={() => void counterApi.signOut().then(() => setUser(null))}><LogOut size={16} aria-hidden="true" /> Sign out</button>
+          </div>
         )}
-      </header>
-      {!shop.provisioned ? <Setup onDone={loadShop} /> : !user ? <SignIn onSignedIn={onSignedIn} /> : (
-        <>
-          {/* Billing stays mounted while the owner uses Stock, so a bill in progress is not lost. */}
-          {user.canSell && <div hidden={tab !== 'billing'}><Billing shop={shop} emailEnabled={shop.emailEnabled} canManageStock={user.canManageStock} canReceiveSpot={user.canReceiveSpot} discountLimitBasisPoints={user.discountLimitBasisPoints} active={tab === 'billing'} /></div>}
-          {tab === 'stock' && hasStock && <StockScreen caps={user} branchId={shop.branchId} />}
-        </>
-      )}
-    </>
+      </aside>
+      <div className="workspace">
+        <header className="counter-header no-print">
+          <div className="page-context">
+            <strong>{title}</strong>
+            <span>{branchName}{user ? ` · ${user.name}` : ''}</span>
+          </div>
+          {shop.provisioned && shop.testMode && <span className="test-badge">TEST MODE – bills are not valid</span>}
+          {shop.provisioned && <SyncStatus signedIn={user !== null} canConnect={user?.canManageDevices === true} onSessionEnded={onSessionEnded} onSynced={loadShop} />}
+        </header>
+        {!shop.provisioned ? <Setup onDone={loadShop} /> : !user ? <SignIn onSignedIn={onSignedIn} /> : (
+          <>
+            {/* Billing stays mounted while the owner uses Stock, so a bill in progress is not lost. */}
+            {user.canSell && <div hidden={tab !== 'billing'}><Billing shop={shop} emailEnabled={shop.emailEnabled} canManageStock={user.canManageStock} canReceiveSpot={user.canReceiveSpot} discountLimitBasisPoints={user.discountLimitBasisPoints} active={tab === 'billing'} /></div>}
+            {tab === 'stock' && hasStock && <StockScreen caps={user} branchId={shop.branchId} />}
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 
