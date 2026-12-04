@@ -19,6 +19,9 @@ interface CartLine {
 /** Empty means no discount; otherwise a rupee amount. Returns null when the text is not a valid amount. */
 const discountPaise = (text: string): number | null => (/^\s*(0+(\.0*)?)?\s*$/.test(text) ? 0 : parseRupeesToPaise(text));
 
+/** Tiles mark the last few units so the cashier can warn the customer (a display hint, not a reorder level). */
+const LOW_STOCK = 3;
+
 export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBasisPoints, active, emailEnabled }: { shop: ShopProfile; canManageStock: boolean; canReceiveSpot: boolean; discountLimitBasisPoints: number; active: boolean; emailEnabled: boolean }) {
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [search, setSearch] = useState('');
@@ -27,6 +30,7 @@ export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBas
   const [mobile, setMobile] = useState('');
   const [consent, setConsent] = useState(false);
   const [method, setMethod] = useState<Method | null>(null);
+  const [discountOpen, setDiscountOpen] = useState<ReadonlySet<string>>(new Set());
   const [cashText, setCashText] = useState('');
   // One checkout ID per bill, reused on every retry, so a repeated click or retry can never bill twice.
   const [checkoutId, setCheckoutId] = useState(() => crypto.randomUUID());
@@ -213,7 +217,7 @@ export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBas
   };
 
   const newBill = () => {
-    setCart([]); setCustomerName(''); setMobile(''); setConsent(false); setMethod(null); setCashText('');
+    setCart([]); setDiscountOpen(new Set()); setCustomerName(''); setMobile(''); setConsent(false); setMethod(null); setCashText('');
     setCheckoutId(crypto.randomUUID()); setInvoice(null); setError(''); setNotice(''); setSearch('');
     setAlreadySaved(false); setRecent(null); setReopened(false); setSendMobile(''); setSendEmail(''); setScanNote(''); setUnknownCode(null);
   };
@@ -256,9 +260,12 @@ export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBas
   return (
     <main className="billing">
       <section className="billing-products" aria-label="Products">
-        <button type="button" className="recent-toggle" onClick={() => (recent ? setRecent(null) : void showRecent())}>
-          {recent ? 'Back to products' : 'Recent bills'}
-        </button>
+        <div className="billing-products-head">
+          <h2>{recent ? 'Recent bills' : 'Products'}</h2>
+          <button type="button" className="link-button" onClick={() => (recent ? setRecent(null) : void showRecent())}>
+            {recent ? 'Back to products' : 'Recent bills'}
+          </button>
+        </div>
         {recent ? (
           <ul className="product-list" aria-label="Recent bills">
             {recent.map(bill => (
@@ -310,7 +317,8 @@ export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBas
             <li key={item.sku}>
               <button type="button" onClick={() => add(item)} disabled={item.stock <= (cart.find(line => line.item.sku === item.sku)?.quantity ?? 0)} aria-label={`Add ${item.name}`}>
                 <span className="product-name">{item.name}</span>
-                <span className="product-meta">{item.sku} · {formatPaise(item.pricePaise)} + {item.gstRateBp / 100}% GST · {item.stock} in stock</span>
+                <span className="product-price">{formatPaise(gstLine({ ratePaise: item.pricePaise, quantity: 1, discountPaise: 0, gstRateBp: item.gstRateBp }).amountPaise)}</span>
+                <span className={`product-stock${item.stock <= LOW_STOCK ? ' low' : ''}`}>{item.stock <= 0 ? 'Out of stock' : `${item.stock} in stock`}</span>
               </button>
             </li>
           ))}
@@ -321,7 +329,12 @@ export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBas
 
       <section className="billing-cart" aria-label="Current bill">
         <h2>Current bill</h2>
-        {cart.length === 0 && <p className="empty">Tap a product to add it.</p>}
+        {cart.length === 0 && (
+          <div className="bill-empty">
+            <p><strong>Scan a product to start the bill.</strong></p>
+            <p>Or search on the left and tap the product. Prices shown include GST.</p>
+          </div>
+        )}
         {preview.map(({ line, tax, needsImei }) => (
           <div className="cart-row" key={line.item.sku}>
             <div className="cart-name">{line.item.name}<small>{formatPaise(line.item.pricePaise)} each + {line.item.gstRateBp / 100}% GST</small></div>
@@ -345,21 +358,18 @@ export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBas
               <button type="button" aria-label={`One more ${line.item.name}`} disabled={line.quantity >= line.item.stock} onClick={() => update(line.item.sku, { quantity: line.quantity + 1 })}>+</button>
             </div>
             )}
-            {discountLimitBasisPoints > 0 && <label className="discount">Disc. ₹
+            {discountLimitBasisPoints > 0 && !discountOpen.has(line.item.sku) && !line.discountText && (
+              <button type="button" className="link-button discount-toggle" onClick={() => setDiscountOpen(open => new Set(open).add(line.item.sku))}>Discount</button>
+            )}
+            {discountLimitBasisPoints > 0 && (discountOpen.has(line.item.sku) || line.discountText) && <label className="discount">Disc. ₹
               <input inputMode="decimal" value={line.discountText} aria-invalid={tax === null} aria-label={`Discount on ${line.item.name}`} data-scan-capture={`discount:${line.item.sku}`}
-                onChange={e => update(line.item.sku, { discountText: e.target.value })} />
+                autoFocus={!line.discountText} onChange={e => update(line.item.sku, { discountText: e.target.value })} />
             </label>}
             <strong className="cart-amount">{tax ? formatPaise(tax.amountPaise) : needsImei ? 'Scan IMEI' : 'Check discount'}</strong>
           </div>
         ))}
 
-        <dl className="totals">
-          <dt>Taxable</dt><dd>{formatPaise(total('taxablePaise'))}</dd>
-          <dt>CGST</dt><dd>{formatPaise(total('cgstPaise'))}</dd>
-          <dt>SGST</dt><dd>{formatPaise(total('sgstPaise'))}</dd>
-          <dt className="net">Net amount</dt><dd className="net" data-testid="net-amount">{formatPaise(netPaise)}</dd>
-        </dl>
-
+        {cart.length > 0 && <>
         <fieldset className="customer">
           <legend>Customer (optional)</legend>
           <label className="field">Name<input value={customerName} maxLength={80} data-scan-capture="name" onChange={e => setCustomerName(e.target.value)} /></label>
@@ -386,6 +396,8 @@ export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBas
           {method && method !== 'cash' && <p className="hint">Confirm the {method.toUpperCase()} payment has arrived before completing.</p>}
         </fieldset>
 
+        </>}
+
         {error && <p className="counter-error" role="alert">{error}</p>}
         {alreadySaved && (
           <div className="counter-error" role="alert">
@@ -393,9 +405,16 @@ export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBas
             <button type="button" className="big-button" onClick={newBill}>Start new bill</button>
           </div>
         )}
-        <button type="button" className="big-button primary complete" disabled={!ready || busy} onClick={() => void complete()}>
-          {busy ? 'Saving…' : `Complete sale · ${formatPaise(netPaise)}`}
-        </button>
+        <div className="checkout-bar">
+          <div className="checkout-total">
+            <span>To pay</span>
+            <strong data-testid="net-amount">{formatPaise(netPaise)}</strong>
+            <small>Taxable {formatPaise(total('taxablePaise'))} + CGST {formatPaise(total('cgstPaise'))} + SGST {formatPaise(total('sgstPaise'))}</small>
+          </div>
+          <button type="button" className="big-button primary complete" disabled={!ready || busy} onClick={() => void complete()}>
+            {busy ? 'Saving…' : cart.length === 0 ? 'Add a product first' : !method ? 'Choose payment, then complete sale' : 'Complete sale'}
+          </button>
+        </div>
       </section>
     </main>
   );

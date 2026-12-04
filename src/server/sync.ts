@@ -55,14 +55,21 @@ export interface DeviceView {
   paused: boolean;
 }
 
-/** Checks a device secret and returns what the counter needs to confirm it is talking to the right server as the right device. */
-export async function authenticateDevice(db: SqlRunner, deviceId: string, secret: string): Promise<DeviceView> {
+/** A counter's app version as it reports it (for example "0.1.2"), or null for anything else, which is then ignored. */
+export const counterVersion = (value: string | undefined): string | null =>
+  value !== undefined && /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.-]{1,20})?$/.test(value) ? value : null;
+
+/**
+ * Checks a device secret and returns what the counter needs to confirm it is talking to the right server as the right device.
+ * A reported app version is stored after the check, so the owner sees what each counter runs now, not what it ran when it connected.
+ */
+export async function authenticateDevice(db: SqlRunner, deviceId: string, secret: string, appVersion: string | null = null): Promise<DeviceView> {
   const [device] = (await db.query<{ branch_id: string; last_sequence: number; paused_at: Date | null; secret_hash: Uint8Array; revoked_at: Date | null }>(
     'SELECT branch_id, last_sequence, paused_at, secret_hash, revoked_at FROM device WHERE id = $1', [deviceId])).rows;
   if (!device) throw new DeviceAuthError('unknown_device');
   if (device.revoked_at !== null) throw new DeviceAuthError('device_revoked');
   if (!sameBytes(device.secret_hash, sha256(secret))) throw new DeviceAuthError('wrong_secret');
-  await db.query('UPDATE device SET last_seen_at = now() WHERE id = $1', [deviceId]);
+  await db.query('UPDATE device SET last_seen_at = now(), app_version = COALESCE($2, app_version) WHERE id = $1', [deviceId, appVersion]);
   return { deviceId, branchId: device.branch_id, lastSequence: device.last_sequence, paused: device.paused_at !== null };
 }
 

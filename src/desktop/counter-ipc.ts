@@ -31,7 +31,7 @@ const phoneUnit = z.object({ imei, imei2: imei.optional() }).strict();
 const shopSchema = z.object({
   name: z.string().min(1), tagline: z.string(), address: z.string().min(1), phone: z.string().min(1),
   proprietor: z.string(), gstin: z.string().regex(/^[0-9A-Z]{15}$/), terms: z.array(z.string()),
-  blessings: z.array(z.string()).max(2).optional(), logoText: z.string().max(4).optional(), returnPolicy: z.string().optional(),
+  blessings: z.array(z.string()).max(2).optional(), logoText: z.string().max(4).optional(), brandName: z.string().max(80).optional(), returnPolicy: z.string().optional(),
 }).strict();
 
 // Strict schemas: any extra field (price, total, branch, user) is rejected rather than silently dropped.
@@ -176,7 +176,7 @@ export function registerCounter(): () => void {
     const config = syncConfig.load();
     const current = device();
     // Re-checked on every use: a test-mode http:// address stops working once the counter goes live.
-    return config && current && isAllowedServerUrl(config.url, session.testMode()) ? { url: config.url, secret: config.secret, deviceId: syncDeviceId(database) } : null;
+    return config && current && isAllowedServerUrl(config.url, session.testMode()) ? { url: config.url, secret: config.secret, deviceId: syncDeviceId(database), appVersion: app.getVersion() } : null;
   };
   const sync = createSyncRunner({
     database, log,
@@ -188,7 +188,7 @@ export function registerCounter(): () => void {
   sync.nudge();
   const none = z.undefined();
 
-  handle('counter:shop', none, () => ({ ...shop, testMode: session.testMode(), emailEnabled: syncTarget() !== null, provisioned: isProvisioned(database), branchId: database.prepare('SELECT branch_id FROM devices').get()?.branch_id ?? null }));
+  handle('counter:shop', none, () => ({ ...shop, appVersion: app.getVersion(), testMode: session.testMode(), emailEnabled: syncTarget() !== null, provisioned: isProvisioned(database), branchId: database.prepare('SELECT branch_id FROM devices').get()?.branch_id ?? null }));
   handle('counter:users', none, () => session.users());
   handle('counter:signIn', z.object({ userId: id, pin: z.string().regex(/^\d{6}$/) }).strict(), input => session.signIn(input.userId, input.pin));
   handle('counter:signOut', none, () => session.signOut());
@@ -233,7 +233,7 @@ export function registerCounter(): () => void {
       // Test or live billing, as this server is set up (it refused a counter with test bills if it is live).
       if (enrolled.billing) log('info', 'billing.mode', { outcome: applyBillingMode(database, enrolled.billing, Date.now()), live: enrolled.billing.live });
       // The secret was just issued, so this mainly proves the round trip; it also catches a server on another branch.
-      const checked = await checkConnection({ url, secret: enrolled.secret, deviceId: id }, enrolled.branchId);
+      const checked = await checkConnection({ url, secret: enrolled.secret, deviceId: id, appVersion: app.getVersion() }, enrolled.branchId);
       syncConfig.save({ url, secret: enrolled.secret });
       if (replacement) resetHighWaterMark(database, markFile);
       log('info', 'sync.connected', { userId, server: url, deviceId: id, branchId: enrolled.branchId, newCounter: !current, replacement: replacement !== null, serverLastSequence: checked.lastSequence, serverPaused: checked.paused });
@@ -273,7 +273,7 @@ export function registerCounter(): () => void {
     if (!target) throw new Error('Connect this counter to the server to email bills');
     // The PDF is the bill screen as printed (print CSS hides the controls); the email text comes from the stored bill.
     const pdf = await event.sender.printToPDF({ pageSize: 'A5', printBackground: true, preferCSSPageSize: true }); // the bill's own @page: A5, 6 mm margins
-    await session.emailBill(input.saleId, input.email, message => emailBillViaServer(target, { ...message, pdf, senderName: shop.name }));
+    await session.emailBill(input.saleId, input.email, message => emailBillViaServer(target, { ...message, pdf, senderName: shop.brandName ?? shop.name }));
   });
 
   return () => {

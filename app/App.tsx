@@ -601,9 +601,9 @@ export default function App() {
     <div className="app-shell">
       <a className="skip-link" href="#main-content">{t("Skip to content", "मुख्य मजकुराकडे जा")}</a>
       <aside className="sidebar">
-        <button className="shop-name" onClick={() => changeView("overview")} aria-label={t("Sairaj Electronics, today's overview", "साईराज इलेक्ट्रॉनिक्स, आजचा आढावा")}>
+        <button className="shop-name" onClick={() => changeView("overview")} aria-label={t("Sairaj Mobile Store and Electronics, today's overview", "साईराज इलेक्ट्रॉनिक्स, आजचा आढावा")}>
           <span className="brand-mark" aria-hidden="true"><Store size={18} /></span>
-          <span><strong>Sairaj Electronics</strong><small>{t("Owner workspace", "मालक कार्यक्षेत्र")}</small></span>
+          <span><strong>Sairaj Mobile Store &amp; Electronics</strong><small>{t("Owner workspace", "मालक कार्यक्षेत्र")}</small></span>
         </button>
         <nav className="navigation" aria-label={t("Main navigation", "मुख्य मेनू")}>
           {views.map(({ id, label, icon: Icon, group }) => (

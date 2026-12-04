@@ -83,12 +83,13 @@ export function Counters({ onError }: { onError: (error: Error) => void }) {
         {message && <p role="status" className="ok">{message}</p>}
         {counters === null ? <p>Loading…</p> : counters.length === 0 ? <p>No counters connected yet.</p> : (
           <table>
-            <thead><tr><th>Counter</th><th>Branch</th><th>Status</th><th>Last contact</th><th>Changes received</th><th>Open issues</th><th /></tr></thead>
+            <thead><tr><th>Counter</th><th>Branch</th><th>App version</th><th>Status</th><th>Last contact</th><th>Changes received</th><th>Open issues</th><th /></tr></thead>
             <tbody>
               {counters.map(counter => (
                 <tr key={counter.deviceId}>
-                  <td><code>{counter.deviceId}</code>{counter.appVersion && <span className="hint"> v{counter.appVersion}</span>}</td>
+                  <td><code>{counter.deviceId}</code></td>
                   <td>{BRANCH_NAMES[counter.branchId] ?? counter.branchId}</td>
+                  <td>{counter.appVersion ?? <span className="hint">Not reported</span>}</td>
                   <td><span className={`badge ${counter.revoked ? 'muted' : counter.paused ? 'bad' : 'good'}`}>{counter.revoked ? 'Revoked' : counter.paused ? 'Paused' : 'Syncing'}</span></td>
                   <td>{since(counter.lastSeenAt)}</td>
                   <td>{counter.lastSequence}</td>

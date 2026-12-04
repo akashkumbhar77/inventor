@@ -78,3 +78,7 @@ Do these on **both** laptops and write down what you measure. Pass limits are ag
 | 11 | With the app open after a bill, hold the power button to force the laptop off; turn it on and reopen | Data intact? |
 
 Report results back so the hardware table and the proof-of-concept gate can be updated. A failure in rows 1–4 or 9–10 blocks the pilot.
+
+## Which version is installed
+
+The counter shows its version at the bottom of the red bar on the left ("Version 0.1.2"), also on the sign-in screen, and it reports it to the owner's Counters page on every sync. Quote it when reporting a problem. A new installer must have a higher `version` in `package.json` so it upgrades in place.

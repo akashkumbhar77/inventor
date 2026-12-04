@@ -66,6 +66,7 @@ async function createWindow(): Promise<void> {
     minWidth: 800,
     minHeight: 600,
     title: counterMode ? 'Stockroom counter' : 'Stockroom development preview',
+    icon: resolve(app.getAppPath(), 'build', 'icon.ico'), // the shop's SME badge (build/make-icon.ts)
     webPreferences: {
       contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false,
       ...(counterMode ? { preload: resolve(app.getAppPath(), 'desktop-dist', 'desktop', 'preload.cjs') } : {}),

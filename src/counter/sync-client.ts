@@ -11,6 +11,8 @@ export interface SyncTarget {
   url: string;
   deviceId: string;
   secret: string;
+  /** This counter's app version, sent so the owner sees what each counter runs. */
+  appVersion?: string;
 }
 
 export interface PushSummary {
@@ -44,6 +46,8 @@ const responseSchema = z.object({
  * Sends unacknowledged outbox entries in sequence order, 50 at a time, and records each acknowledgement locally.
  * Safe to call again at any point: the server deduplicates by operation ID. Network errors propagate and leave the queue as it was.
  */
+const versionHeader = (target: SyncTarget): Record<string, string> => (target.appVersion ? { 'x-counter-version': target.appVersion } : {});
+
 export async function pushOutbox(database: CounterDatabase, target: SyncTarget, options: { fetch?: typeof fetch; now?: () => number } = {}): Promise<PushSummary> {
   const send = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
@@ -134,7 +138,7 @@ export async function pullChanges(database: CounterDatabase, target: SyncTarget,
     let response: Response;
     try {
       response = await send(new URL(`/sync/v1/changes?after=${after}&limit=200`, target.url), {
-        headers: { 'x-device-id': target.deviceId, authorization: `Bearer ${target.secret}`, 'x-request-id': requestId }, signal: AbortSignal.timeout(30_000),
+        headers: { 'x-device-id': target.deviceId, authorization: `Bearer ${target.secret}`, 'x-request-id': requestId, ...versionHeader(target) }, signal: AbortSignal.timeout(30_000),
       });
     } catch (error) {
       throw new SyncNetworkError(requestId, error);
@@ -259,7 +263,7 @@ export async function fetchDeviceState(target: SyncTarget, send: typeof fetch = 
   let response: Response;
   try {
     response = await send(new URL('/sync/v1/device', target.url), {
-      headers: { 'x-device-id': target.deviceId, authorization: `Bearer ${target.secret}`, 'x-request-id': requestId }, signal: AbortSignal.timeout(30_000),
+      headers: { 'x-device-id': target.deviceId, authorization: `Bearer ${target.secret}`, 'x-request-id': requestId, ...versionHeader(target) }, signal: AbortSignal.timeout(30_000),
     });
   } catch (error) {
     throw new SyncNetworkError(requestId, error);

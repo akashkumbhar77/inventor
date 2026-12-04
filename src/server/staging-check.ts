@@ -141,7 +141,7 @@ try {
     await add.getByRole('button', { name: 'Add staff' }).click();
     await owner.getByText(`${member.name} added.`).waitFor();
   }
-  await owner.getByRole('button', { name: 'Counters' }).click();
+  await owner.getByRole('button', { name: 'Counters', exact: true }).click();
   await owner.getByRole('group', { name: 'Branch' }).getByRole('button', { name: branch.name }).click();
   await owner.getByRole('button', { name: 'Make a connection code' }).click();
   const enrolmentCode = await owner.getByTestId('enrolment-code').innerText();
@@ -167,7 +167,7 @@ try {
     // One active counter per branch: refused until the owner revokes the old one; the same code then works.
     await connect.getByRole('alert').filter({ hasText: 'already has a connected counter' }).waitFor({ timeout: 30_000 });
     await owner.reload();
-    await owner.getByRole('button', { name: 'Counters' }).click();
+    await owner.getByRole('button', { name: 'Counters', exact: true }).click();
     for (const id of activeBefore) {
       const row = owner.getByRole('row', { name: new RegExp(id) });
       await row.getByRole('button', { name: 'Revoke…' }).click();
@@ -181,7 +181,7 @@ try {
   deviceId = onCounterDb(counter => String(counter.prepare('SELECT id FROM devices').get()!.id));
   await strip(page, /^Synced at [^·]+$/);
   await owner.reload();
-  await owner.getByRole('button', { name: 'Counters' }).click();
+  await owner.getByRole('button', { name: 'Counters', exact: true }).click();
   await owner.getByRole('cell', { name: deviceId }).waitFor();
   step(`Counter connected over HTTPS (a wrong code was refused), downloaded its staff, and the counter owner signed in with the PIN from the owner app; the owner app lists ${deviceId}.${replaced}`);
 
@@ -230,7 +230,7 @@ try {
   step(`Lost acknowledgement: all ${operations.length} changes resent, none applied twice; server stock equals the counter's (${JSON.stringify(stock)})`);
 
   // F. The owner sees the bills.
-  await owner.getByRole('button', { name: 'Insights' }).click();
+  await owner.getByRole('button', { name: 'Insights', exact: true }).click();
   const todayBills = Number((await central.query("SELECT COUNT(*)::int AS n FROM sale WHERE created_at >= date_trunc('day', now())")).rows[0].n);
   await owner.getByTestId('sales-bills').filter({ hasText: String(todayBills) }).waitFor({ timeout: 30_000 });
   step(`Owner Insights shows today's ${todayBills} synced bills on the deployed server`);

@@ -16,7 +16,7 @@ import { ownerControllers, ownerMiddleware } from './owner-routes.js';
 import { requestOrigin } from './proxy.js';
 import { TEST_BILLING, type BillingMode } from './billing.js';
 import { changesFor } from './staff.js';
-import { authenticateDevice, DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
+import { authenticateDevice, counterVersion, DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
 
 type TracedRequest = IncomingMessage & { requestId: string };
 
@@ -82,6 +82,7 @@ export async function createSyncServer(options: {
     /** Changes for this counter's branch after its cursor (staff today). Works while the counter's push queue is paused, so revocations still arrive. */
     @Get('changes')
     async changes(@Req() request: TracedRequest, @Headers('x-device-id') deviceHeader: string | undefined, @Headers('authorization') authorization: string | undefined,
+      @Headers('x-counter-version') versionHeader: string | undefined,
       @Query('after') afterText: string | undefined, @Query('limit') limitText: string | undefined) {
       const { requestId } = request;
       const { deviceId, secret } = credentials(requestId, deviceHeader, authorization);
@@ -89,7 +90,7 @@ export async function createSyncServer(options: {
       const limit = Math.min(Number(limitText ?? 200), 500);
       if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1) throw new BadRequestException({ code: 'SYNC_INVALID', requestId });
       try {
-        const device = await authenticateDevice(options.db, deviceId, secret);
+        const device = await authenticateDevice(options.db, deviceId, secret, counterVersion(versionHeader));
         const result = await changesFor(options.db, device.branchId, after, limit);
         if (result.changes.length > 0) logger.log('sync.pulled', { requestId, deviceId, after, count: result.changes.length, hasMore: result.hasMore });
         return result;
@@ -102,11 +103,12 @@ export async function createSyncServer(options: {
 
     /** Lets a counter check a connection code before saving it: right server, right device, right branch. */
     @Get('device')
-    async device(@Req() request: TracedRequest, @Headers('x-device-id') deviceHeader: string | undefined, @Headers('authorization') authorization: string | undefined) {
+    async device(@Req() request: TracedRequest, @Headers('x-device-id') deviceHeader: string | undefined, @Headers('authorization') authorization: string | undefined,
+      @Headers('x-counter-version') versionHeader: string | undefined) {
       const { requestId } = request;
       const { deviceId, secret } = credentials(requestId, deviceHeader, authorization);
       try {
-        return { ...await authenticateDevice(options.db, deviceId, secret), billing };
+        return { ...await authenticateDevice(options.db, deviceId, secret, counterVersion(versionHeader)), billing };
       } catch (error) {
         if (error instanceof DeviceAuthError) refused(requestId, deviceId, error);
         logger.error('sync.device_check_failed', error, { requestId, deviceId });

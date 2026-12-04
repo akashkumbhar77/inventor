@@ -16,6 +16,8 @@ export interface ShopProfile {
   blessings?: string[];
   /** Short text in the round logo badge. */
   logoText?: string;
+  /** The shop's name as written in the apps (the bill prints `name`, in capitals as on the paper bill). */
+  brandName?: string;
   /** Printed in red above the amount in words. */
   returnPolicy?: string;
 }
@@ -147,7 +149,7 @@ export function whatsappMessage(invoice: InvoiceView, shop: ShopProfile): string
   const date = new Date(invoice.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });
   return [
     ...(invoice.testBill ? ['*TEST BILL – NOT VALID*'] : []),
-    `*${shop.name}*`,
+    `*${shop.brandName ?? shop.name}*`,
     `${invoice.title} ${invoice.invoiceNumber} · ${date}`,
     ...(invoice.customerName ? [`Customer: ${invoice.customerName}`] : []),
     '',

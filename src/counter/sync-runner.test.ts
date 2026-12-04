@@ -270,6 +270,16 @@ describe('downloading staff (slice 5)', () => {
     expect(await pullChanges(counter, target!, { now: () => NOW })).toMatchObject({ applied: 0 });
   });
 
+  it('tells the server which app version this counter runs on every pull, so the owner sees upgrades', async () => {
+    const version = async () => (await server.query<{ app_version: string | null }>('SELECT app_version FROM device WHERE id = $1', [target!.deviceId])).rows[0]?.app_version;
+    await pullChanges(counter, { ...target!, appVersion: '9.8.7' }, { now: () => NOW });
+    expect(await version()).toBe('9.8.7');
+    await pullChanges(counter, { ...target!, appVersion: undefined }, { now: () => NOW }); // an older counter sends nothing
+    expect(await version()).toBe('9.8.7');
+    await pullChanges(counter, { ...target!, appVersion: '<script>' }, { now: () => NOW }); // not a version: ignored
+    expect(await version()).toBe('9.8.7');
+  });
+
   it('signs out a deactivated or changed person at the next sync, and refuses their PIN afterwards', async () => {
     const asha = await createStaff(server, { name: 'Asha', role: 'manager', branchIds: ['branch-a'], pin: '482913', now: at });
     const session = createCounterSession(counter, TEST_SHOP, () => NOW + 1000);

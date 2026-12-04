@@ -38,7 +38,7 @@ export function Purchasing({ onError }: { onError: (error: Error) => void }) {
           ))}
         </div>
       </div>
-      <p className="hint">Synced purchasing, transfer and return documents. Counter stock remains the source for what changed.</p>
+      <p className="hint">Purchase orders, transfers and returns recorded at the counters. To change stock, use the counter at that branch.</p>
       <div className="segmented" role="group" aria-label="Operations view">
         {(['purchasing', 'transfers', 'returns'] as const).map(value => (
           <button key={value} type="button" aria-pressed={view === value} onClick={() => setView(value)}>
