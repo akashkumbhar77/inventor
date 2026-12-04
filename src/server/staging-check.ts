@@ -2,6 +2,8 @@
 // real browser against the deployed server, and the real Electron counter connects to it over HTTPS. Covers owner
 // setup and sign-in, staff and PINs, connecting a counter, billing, offline billing across an app restart, a lost
 // acknowledgement (resent, not duplicated), stock equal on both sides, and the owner's Insights page.
+// On a branch that already has a counter it also checks the replacement path: the new laptop is refused until the owner
+// revokes the old counter in the owner app, then connects with the same code and continues the branch's numbering.
 //
 // It writes an owner, staff, a counter and bills that cannot be removed, so it refuses to run against production.
 // Needs the staging database reachable (a temporary TCP proxy) for the setup link and the stock comparison.
@@ -25,7 +27,6 @@ if (!/^https:\/\/[\w.-]*staging[\w.-]*$/.test(serverUrl)) throw new Error('Set S
 if (!databaseUrl) throw new Error('Set DATABASE_URL to the staging database');
 
 const run = randomUUID().slice(0, 6);
-// One active counter per branch: a second fresh counter on a branch reuses its invoice numbers (see BUSINESS_DECISIONS).
 const branch = process.env.STAGING_BRANCH === 'branch-b' ? { id: 'branch-b', name: 'Branch B' } : { id: 'branch-a', name: 'Branch A' };
 const ownerEmail = 'staging-owner@example.com'; // one fictional owner; each run makes a new setup link, which replaces the password
 const ownerPassword = randomBytes(12).toString('base64url');
@@ -145,7 +146,8 @@ try {
   await owner.getByRole('button', { name: 'Make a connection code' }).click();
   const enrolmentCode = await owner.getByTestId('enrolment-code').innerText();
   assert.match(enrolmentCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-  step(`Owner set up sign-in and signed in over HTTPS (session cookie Secure, HttpOnly); added a counter owner and a cashier; made a connection code for ${branch.name}`);
+  assert.equal(await owner.getByTestId('server-address').innerText(), serverUrl, 'the owner app shows the public address counters must use');
+  step(`Owner set up sign-in and signed in over HTTPS (session cookie Secure, HttpOnly); added a counter owner and a cashier; made a connection code for ${branch.name}, shown with the server's public address`);
 
   // B. A brand-new counter connects to the deployed server.
   let page = await launchCounter();
@@ -154,15 +156,34 @@ try {
   await connect.getByLabel('Connection code').fill('ZZZZ-ZZZZ');
   await connect.getByRole('button', { name: 'Connect' }).click();
   await connect.getByRole('alert').filter({ hasText: 'wrong, expired or already used' }).waitFor({ timeout: 30_000 });
+  // Numbers the branch has already issued, before this laptop connects.
+  const highestInvoice = Number((await central.query("SELECT coalesce(MAX((regexp_match(invoice_number, '/([0-9]+)$'))[1]::int), 0) AS n FROM sale WHERE branch_id = $1", [branch.id])).rows[0].n);
+  const highestSku = Number((await central.query("SELECT coalesce(MAX(split_part(sku, '-', 2)::int), 0) AS n FROM product WHERE branch_id = $1 AND sku ~ '^[A-Z]-[0-9]+$'", [branch.id])).rows[0].n);
+  const activeBefore = (await central.query<{ id: string }>('SELECT id FROM device WHERE branch_id = $1 AND revoked_at IS NULL', [branch.id])).rows.map(row => row.id);
   await connect.getByLabel('Connection code').fill(enrolmentCode);
   await connect.getByRole('button', { name: 'Connect' }).click();
+  let replaced = '';
+  if (activeBefore.length > 0) {
+    // One active counter per branch: refused until the owner revokes the old one; the same code then works.
+    await connect.getByRole('alert').filter({ hasText: 'already has a connected counter' }).waitFor({ timeout: 30_000 });
+    await owner.reload();
+    await owner.getByRole('button', { name: 'Counters' }).click();
+    for (const id of activeBefore) {
+      const row = owner.getByRole('row', { name: new RegExp(id) });
+      await row.getByRole('button', { name: 'Revoke…' }).click();
+      await row.getByRole('button', { name: 'Revoke', exact: true }).click();
+      await row.getByText('Revoked').waitFor();
+    }
+    await connect.getByRole('button', { name: 'Connect' }).click();
+    replaced = ` A laptop replacing ${activeBefore.length} active counter(s) was refused until the owner revoked them in the owner app, then connected with the same code.`;
+  }
   await signInAs(page, STAFF.owner);
   deviceId = onCounterDb(counter => String(counter.prepare('SELECT id FROM devices').get()!.id));
   await strip(page, /^Synced at [^·]+$/);
   await owner.reload();
   await owner.getByRole('button', { name: 'Counters' }).click();
   await owner.getByRole('cell', { name: deviceId }).waitFor();
-  step(`Counter connected over HTTPS (a wrong code was refused), downloaded its staff, and the counter owner signed in with the PIN from the owner app; the owner app lists ${deviceId}`);
+  step(`Counter connected over HTTPS (a wrong code was refused), downloaded its staff, and the counter owner signed in with the PIN from the owner app; the owner app lists ${deviceId}.${replaced}`);
 
   // C. Online: a product and two bills reach the server by themselves.
   await page.getByRole('button', { name: 'Stock', exact: true }).click();
@@ -176,9 +197,12 @@ try {
   await form.getByRole('button', { name: 'Save product' }).click();
   await page.getByText(/Product [A-Z]-\d{6} added\./).last().waitFor();
   const invoices = [await sellCable(page), await sellCable(page, 'Cash', '300')];
+  const sku = Object.keys(counterStock())[0]!;
+  assert.equal(Number(/\/(\d+)$/.exec(invoices[0]!)![1]), highestInvoice + 1, 'the first bill continues the branch numbering');
+  assert.equal(Number(sku.split('-')[1]), highestSku + 1, 'the new product continues the branch numbering');
   await waitForCentralSales(2);
   await strip(page, /^Synced at [^·]+$/);
-  step(`Added "${product}" (10 in stock) and billed ${invoices.join(', ')}; both reached the server by themselves`);
+  step(`Added "${product}" as ${sku} (10 in stock) and billed ${invoices.join(', ')}, continuing the branch's numbers (highest before: invoice ${highestInvoice}, product ${highestSku}); both reached the server by themselves`);
 
   // D. Internet lost: bill offline, restart the app, reconnect.
   await setOffline(true);

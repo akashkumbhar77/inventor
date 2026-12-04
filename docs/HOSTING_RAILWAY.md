@@ -19,7 +19,7 @@ Railway deploys `sync-server` from `main` on every push. A change merged to `mai
 Set by `.railway/railway.ts`: `DATABASE_URL` (from the database), `SYNC_HOST=::`, `TRUST_PROXY=1`, `ENABLE_AI_FEATURES=true` (turned on 2026-12-04; set it in `.railway/railway.ts`, not the dashboard, or the next apply reverts it). Railway also provides:
 
 - `PORT`, used when `SYNC_PORT` is not set.
-- `RAILWAY_PUBLIC_DOMAIN`, used for links in owner alert emails unless `OWNER_APP_URL` is set.
+- `RAILWAY_PUBLIC_DOMAIN`, used for links in owner alert emails, and shown on the owner app's Counters page as the address counters connect to (`https://<domain>`). `OWNER_APP_URL`, if set, takes precedence for both.
 
 Secrets are set in Railway and never written to the repository. Set them with `railway variables --service sync-server --set "NAME=value"` (each change redeploys) or in the dashboard:
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ownerApi, type Counter } from './api.js';
+import { ownerApi, type Counter, type ServerInfo } from './api.js';
 
 const BRANCH_NAMES: Record<string, string> = { 'branch-a': 'Branch A', 'branch-b': 'Branch B' };
 const since = (iso: string | null) => {
@@ -13,7 +13,7 @@ const since = (iso: string | null) => {
 
 export function Counters({ onError }: { onError: (error: Error) => void }) {
   const [counters, setCounters] = useState<Counter[] | null>(null);
-  const [server, setServer] = useState<{ port: number; addresses: string[] } | null>(null);
+  const [server, setServer] = useState<ServerInfo | null>(null);
   const [branch, setBranch] = useState<'branch-a' | 'branch-b'>('branch-a');
   const [code, setCode] = useState<{ code: string; expiresAt: string; branchId: string } | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -67,11 +67,12 @@ export function Counters({ onError }: { onError: (error: Error) => void }) {
             <p>On a new {BRANCH_NAMES[code.branchId]} counter, enter these on its Connect screen (on a counter already in use, sign in as owner and choose <strong>Connect to server</strong>). Add its staff on the Staff page first, including at least one owner.</p>
             <dl>
               <dt>Server address</dt>
-              <dd>{server && server.addresses.length > 0 ? server.addresses.map(address => <code key={address}>http://{address}:{server.port}</code>) : <code>http://127.0.0.1:{server?.port ?? 3100}</code>}</dd>
+              <dd data-testid="server-address">{server?.publicUrl ? <code>{server.publicUrl}</code>
+                : server && server.addresses.length > 0 ? server.addresses.map(address => <code key={address}>http://{address}:{server.port}</code>) : <code>http://127.0.0.1:{server?.port ?? 3100}</code>}</dd>
               <dt>Connection code</dt>
               <dd><code className="big" data-testid="enrolment-code">{code.code}</code></dd>
             </dl>
-            <p className="hint">Works once, until {new Date(code.expiresAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}. A laptop on the shop network needs the server started with SYNC_HOST=0.0.0.0.</p>
+            <p className="hint">Works once, until {new Date(code.expiresAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}.{server?.publicUrl ? '' : ' A laptop on the shop network needs the server started with SYNC_HOST=0.0.0.0.'}</p>
           </div>
         )}
         {error && <p role="alert" className="error">{error}</p>}

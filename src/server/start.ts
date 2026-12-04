@@ -27,6 +27,9 @@ const trustProxy = trustProxyFromEnv(process.env.TRUST_PROXY);
 // Links in owner alert emails. On Railway the public domain is provided; locally the owner app is on this computer.
 const ownerAppUrl = process.env.OWNER_APP_URL
   ?? (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/owner/` : `http://127.0.0.1:${port}/owner/`);
+// The address counters connect to, shown in the owner app. Null on a shop-network server: it lists its own addresses instead.
+const publicUrl = process.env.OWNER_APP_URL ? new URL(process.env.OWNER_APP_URL).origin
+  : process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : null;
 const pool = new pg.Pool({ connectionString: databaseUrl, max: 10, connectionTimeoutMillis: 5000, application_name: 'stockroom-sync' });
 
 try {
@@ -84,7 +87,7 @@ const billEmail = alertSettings.BREVOAPIKEY && alertSettings.BREVO_SENDER_EMAIL
   ? createBillEmailSender({ email: { apiKey: alertSettings.BREVOAPIKEY, senderEmail: alertSettings.BREVO_SENDER_EMAIL } })
   : null;
 logger.log('bill_email.setup', { enabled: billEmail !== null });
-const application = await createSyncServer({ db, logger, alerts, ownerKey, assistantProvider, speech, billEmail, trustProxy });
+const application = await createSyncServer({ db, logger, alerts, ownerKey, assistantProvider, speech, billEmail, trustProxy, publicUrl });
 if (trustProxy) logger.log('proxy.trusted', { headers: ['x-forwarded-proto', 'x-real-ip'] });
 await application.listen(port, host);
 logger.log('startup.listening', { url: await application.getUrl() });

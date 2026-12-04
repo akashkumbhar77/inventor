@@ -38,6 +38,8 @@ export async function createSyncServer(options: {
   billEmail?: BillEmailSender | null;
   /** Reachable only through a TLS-terminating proxy such as Railway's edge (TRUST_PROXY=1). */
   trustProxy?: boolean;
+  /** The public address counters connect to (hosted server), shown in the owner app instead of this machine's own addresses. */
+  publicUrl?: string | null;
 }): Promise<INestApplication> {
   const now = options.now ?? (() => new Date());
   const logger = options.logger ?? createJsonLogger();
@@ -164,7 +166,7 @@ export async function createSyncServer(options: {
     }
   }
 
-  @Module({ controllers: [HealthController, SyncController, ...ownerControllers({ db: options.db, logger, now, ownerKey: options.ownerKey ?? null, assistantProvider: options.assistantProvider, speech: options.speech, trustProxy: options.trustProxy })] })
+  @Module({ controllers: [HealthController, SyncController, ...ownerControllers({ db: options.db, logger, now, ownerKey: options.ownerKey ?? null, assistantProvider: options.assistantProvider, speech: options.speech, trustProxy: options.trustProxy, publicUrl: options.publicUrl ?? null })] })
   class SyncModule {}
 
   const application = await NestFactory.create(SyncModule, { logger, bodyParser: false });

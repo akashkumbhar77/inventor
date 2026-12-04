@@ -261,6 +261,19 @@ describe('counters, enrolment codes and issues', () => {
     expect(revoked.body.code).toBe('ENROL_REVOKED');
   });
 
+  it('tells the owner which address counters connect to: the public one on a hosted server, else this computer\'s', async () => {
+    const cookie = `stockroom_owner=${await signIn(await setUpOwner())}`;
+    const local = (await call('GET', '/api/owner/server-info', undefined, { cookie })).body;
+    expect(local).toMatchObject({ publicUrl: null, port: Number(new URL(baseUrl).port) });
+
+    await application.close();
+    application = await createSyncServer({ db, logger, now: () => new Date(clock), ownerKey: KEY, ownerStaticDir: staticDir, publicUrl: 'https://sync-server-production.example.app' });
+    await application.listen(0, '127.0.0.1');
+    baseUrl = await application.getUrl();
+    // The host's own network addresses are private to it, so none are offered.
+    expect((await call('GET', '/api/owner/server-info', undefined, { cookie })).body).toEqual({ port: null, addresses: [], publicUrl: 'https://sync-server-production.example.app' });
+  });
+
   it('keeps one active counter per branch: a new laptop connects only after the old counter is revoked, and continues its numbering', async () => {
     const cookie = `stockroom_owner=${await signIn(await setUpOwner())}`;
     const code = async (branchId = 'branch-a') => (await call('POST', '/api/owner/enrolment-codes', { branchId }, { cookie })).body.code as string;
