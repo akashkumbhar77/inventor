@@ -33,6 +33,7 @@ async function fillProduct(page: Page, name: string, price: string, hsn: string,
   await form.getByRole('button', { name: 'Save product' }).click();
 }
 
+// Brevo settings are set on purpose: the counter must ignore them, since only the server sends email now.
 const launch = () => electron.launch({ args: ['.', '--counter'], env: { ...process.env, STOCKROOM_PROFILE_DIR: profile, STOCKROOM_SHOP_PROFILE: shopFile, BREVOAPIKEY: 'smoke-test-key', BREVO_SENDER_EMAIL: 'counter@example.com' } });
 let application = await launch();
 try {
@@ -40,7 +41,7 @@ try {
     const opened: string[] = [];
     Reflect.set(globalThis, '__opened', opened);
     shell.openExternal = async (url: string) => { opened.push(url); };
-    // No real email: every main-process request is recorded and answered as Brevo would.
+    // Every main-process request is recorded: this unconnected counter should make none.
     const requests: { url: string; body: string }[] = [];
     Reflect.set(globalThis, '__requests', requests);
     globalThis.fetch = async (url, init) => {
@@ -108,16 +109,14 @@ try {
   assert.ok(opened[0]!.startsWith('https://wa.me/919876543210?text='));
   assert.ok(decodeURIComponent(opened[0]!).includes(expectedInvoice));
 
-  await page.getByRole('textbox', { name: 'Customer email' }).fill('customer@example.com');
-  await page.getByRole('button', { name: 'Send by email' }).click();
-  await page.getByText('Bill emailed to customer@example.com.').waitFor();
+  // Email goes through the central server, so a counter that is not connected offers none, even with Brevo settings
+  // in its environment, and never calls Brevo itself (the server side is tested in src/server/bill-email.test.ts).
+  assert.equal(await page.getByRole('button', { name: 'Send by email' }).count(), 0);
+  const saleId = await page.evaluate(() => window.counter!.recentBills()).then(result => ((result as { ok: true; value: { saleId: string }[] }).value[0]!.saleId));
+  assert.deepEqual(await page.evaluate(id => window.counter!.emailBill({ saleId: id, email: 'customer@example.com' }), saleId),
+    { ok: false, error: 'Connect this counter to the server to email bills' });
   const requests = await application.evaluate(() => Reflect.get(globalThis, '__requests') as { url: string; body: string }[]);
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0]!.url, 'https://api.brevo.com/v3/smtp/email');
-  const sent = JSON.parse(requests[0]!.body) as { to: { email: string }[]; subject: string; attachment: { name: string; content: string }[] };
-  assert.deepEqual(sent.to, [{ email: 'customer@example.com' }]);
-  assert.ok(sent.subject.includes(expectedInvoice));
-  assert.ok(Buffer.from(sent.attachment[0]!.content, 'base64').subarray(0, 5).toString() === '%PDF-');
+  assert.deepEqual(requests.map(request => request.url), []);
 
   await page.getByRole('button', { name: 'New bill' }).click();
   await page.getByRole('searchbox', { name: 'Search products' }).fill('cable');

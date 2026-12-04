@@ -2,7 +2,8 @@ import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  BadRequestException, Body, ConsoleLogger, Controller, Get, Headers, HttpCode, Query, InternalServerErrorException, Module, Post, Req, UnauthorizedException,
+  BadGatewayException, BadRequestException, Body, ConsoleLogger, Controller, Get, Headers, HttpCode, HttpException, HttpStatus, Query, InternalServerErrorException, Module, Post, Req,
+  ServiceUnavailableException, UnauthorizedException,
   type INestApplication, type LoggerService,
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -10,6 +11,7 @@ import { resolve } from 'node:path';
 import type { AssistantProvider } from '../demo/assistant.js';
 import type { Speech } from '../demo/speech.js';
 import type { Alerts } from './alerts.js';
+import { BillEmailRefused, billEmailSchema, type BillEmailSender } from './bill-email.js';
 import { ownerControllers, ownerMiddleware } from './owner-routes.js';
 import { changesFor } from './staff.js';
 import { authenticateDevice, DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
@@ -31,6 +33,8 @@ export async function createSyncServer(options: {
   /** The owner app's assistant and voice (step 5b). */
   assistantProvider?: AssistantProvider | null;
   speech?: Speech | null;
+  /** Customer bill emails sent for counters through Brevo; without it the route answers 503. */
+  billEmail?: BillEmailSender | null;
 }): Promise<INestApplication> {
   const now = options.now ?? (() => new Date());
   const logger = options.logger ?? createJsonLogger();
@@ -104,6 +108,42 @@ export async function createSyncServer(options: {
         throw new InternalServerErrorException({ code: 'SYNC_FAILED', message: 'The server could not record this batch. It will be retried.', requestId });
       }
     }
+
+    /** Emails a customer's bill for this counter. Nothing about the customer is stored or logged here. */
+    @Post('bill-email')
+    @HttpCode(200)
+    async billEmail(@Req() request: TracedRequest, @Headers('x-device-id') deviceHeader: string | undefined, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+      const { requestId } = request;
+      const { deviceId, secret } = credentials(requestId, deviceHeader, authorization);
+      try {
+        await authenticateDevice(options.db, deviceId, secret);
+      } catch (error) {
+        if (error instanceof DeviceAuthError) refused(requestId, deviceId, error);
+        logger.error('bill_email.device_check_failed', error, { requestId, deviceId });
+        throw new InternalServerErrorException({ code: 'SYNC_FAILED', message: 'The server could not check this counter.', requestId });
+      }
+      if (!options.billEmail) throw new ServiceUnavailableException({ code: 'EMAIL_NOT_SET_UP', message: 'Email is not set up on the server.', requestId });
+      const parsed = billEmailSchema.safeParse(body);
+      if (!parsed.success) {
+        // Field names only: the values include the customer's address.
+        logger.warn('bill_email.invalid', { requestId, deviceId, fields: [...new Set(parsed.error.issues.map(issue => issue.path.join('.')))] });
+        throw new BadRequestException({ code: 'EMAIL_INVALID', message: parsed.error.issues.some(issue => issue.path[0] === 'to') ? 'Enter a valid email address' : 'The bill could not be emailed.', requestId });
+      }
+      try {
+        await options.billEmail.send(deviceId, parsed.data);
+      } catch (error) {
+        if (error instanceof BillEmailRefused) {
+          logger.warn('bill_email.refused', { requestId, deviceId, reason: error.code });
+          const status = error.code === 'EMAIL_RATE_LIMITED' ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.BAD_REQUEST;
+          throw new HttpException({ code: error.code, message: error.message, requestId }, status);
+        }
+        // sendEmail's messages carry Brevo's status and reason, never the address or the key.
+        logger.warn('bill_email.failed', { requestId, deviceId, reason: (error as Error).message });
+        throw new BadGatewayException({ code: 'EMAIL_FAILED', message: (error as Error).message, requestId });
+      }
+      logger.log('bill_email.sent', { requestId, deviceId });
+      return { sent: true };
+    }
   }
 
   @Module({ controllers: [SyncController, ...ownerControllers({ db: options.db, logger, now, ownerKey: options.ownerKey ?? null, assistantProvider: options.assistantProvider, speech: options.speech })] })
@@ -129,7 +169,7 @@ export async function createSyncServer(options: {
     next();
   });
   application.use(ownerMiddleware({ db: options.db, logger, now, staticDir: options.ownerStaticDir ?? resolve(import.meta.dirname, '../../owner-dist') }));
-  // 50 sales with many lines can exceed Express's 100 KB default.
-  (application as INestApplication & { useBodyParser(type: 'json', options: { limit: string }): void }).useBodyParser('json', { limit: '1mb' });
+  // 50 sales with many lines can exceed Express's 100 KB default; a bill email carries a PDF of up to 2 MB as base64.
+  (application as INestApplication & { useBodyParser(type: 'json', options: { limit: string }): void }).useBodyParser('json', { limit: '3mb' });
   return application;
 }
