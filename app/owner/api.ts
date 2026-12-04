@@ -160,7 +160,7 @@ export const ownerApi = {
   signOut: () => call<void>('DELETE', 'session'),
   setupStart: (setupToken: string) => call<{ email: string; secret: string; otpauth: string }>('POST', 'setup/start', { setupToken }),
   setupComplete: (setupToken: string, password: string, totpCode: string) => call<{ email: string }>('POST', 'setup/complete', { setupToken, password, totpCode }),
-  serverInfo: () => call<{ port: number; addresses: string[] }>('GET', 'server-info'),
+  serverInfo: () => call<ServerInfo>('GET', 'server-info'),
   /** `background`: an automatic refresh, which does not keep the session alive. */
   counters: (background = false) => call<Counter[]>('GET', 'counters', undefined, background),
   revoke: (deviceId: string) => call<void>('POST', `counters/${encodeURIComponent(deviceId)}/revoke`, {}),
@@ -184,3 +184,10 @@ export const ownerApi = {
   issues: (background = false) => call<Issue[]>('GET', 'issues', undefined, background),
   resolve: (issueId: string, reason: string) => call<{ deviceId: string; resumed: boolean }>('POST', `issues/${issueId}/resolve`, { reason }),
 };
+
+/** Where counters connect: a hosted server's public address, or this computer's addresses on the shop network. */
+export interface ServerInfo {
+  port: number | null;
+  addresses: string[];
+  publicUrl: string | null;
+}

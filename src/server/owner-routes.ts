@@ -143,6 +143,8 @@ export function ownerControllers(options: {
   assistantProvider?: AssistantProvider | null; speech?: Speech | null;
   /** Behind a TLS-terminating proxy (TRUST_PROXY=1): scheme and client address come from its headers. */
   trustProxy?: boolean;
+  /** Hosted server's public address (https://…), which counters must use. */
+  publicUrl?: string | null;
 }) {
   const { db, logger, now } = options;
   const originOf = (request: IncomingMessage) => requestOrigin(request, options.trustProxy ?? false);
@@ -215,13 +217,17 @@ export function ownerControllers(options: {
       }
     }
 
-    /** The addresses counters can use to reach this server (shown when connecting a counter). */
+    /**
+     * The addresses counters can use to reach this server (shown when connecting a counter). A hosted server gives its
+     * public address only: its own network addresses are private to the host and no laptop can reach them.
+     */
     @Get('server-info')
     serverInfo(@Req() request: OwnerRequest) {
+      if (options.publicUrl) return { port: null, addresses: [], publicUrl: options.publicUrl };
       const addresses = Object.values(networkInterfaces()).flat()
         .filter(address => address && address.family === 'IPv4' && !address.internal)
         .map(address => address!.address);
-      return { port: request.socket.localPort, addresses };
+      return { port: request.socket.localPort, addresses, publicUrl: null };
     }
 
     @Get('counters')
