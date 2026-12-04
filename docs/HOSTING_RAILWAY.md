@@ -16,7 +16,7 @@ Railway deploys `sync-server` from `main` on every push. A change merged to `mai
 
 ## Server settings
 
-Set by `.railway/railway.ts`: `DATABASE_URL` (from the database), `SYNC_HOST=::`, `TRUST_PROXY=1`, `ENABLE_AI_FEATURES=false`. Railway also provides:
+Set by `.railway/railway.ts`: `DATABASE_URL` (from the database), `SYNC_HOST=::`, `TRUST_PROXY=1`, `ENABLE_AI_FEATURES=true` (turned on 2026-12-04; set it in `.railway/railway.ts`, not the dashboard, or the next apply reverts it). Railway also provides:
 
 - `PORT`, used when `SYNC_PORT` is not set.
 - `RAILWAY_PUBLIC_DOMAIN`, used for links in owner alert emails unless `OWNER_APP_URL` is set.
@@ -28,7 +28,8 @@ Secrets are set in Railway and never written to the repository. Set them with `r
 | `OWNER_TOTP_KEY` | Owner setup and sign-in. Generate it once (`openssl rand -base64 32`) and keep a copy somewhere safe. Without it the owner must set up again. |
 | `BREVOAPIKEY`, `BREVO_SENDER_EMAIL` | Customer bill emails and owner alerts |
 | `OWNER_ALERT_EMAIL` | Owner alerts |
-| `ANTHROPIC_API_KEY`, `SARVAM_API_KEY` | Only if the owner approves AI features (then also set `ENABLE_AI_FEATURES=true`) |
+| `OPENROUTER_API_KEY` (or `ANTHROPIC_API_KEY`) | Owner assistant (needs `ENABLE_AI_FEATURES=true`) |
+| `SARVAM_API_KEY` | Owner voice input and read-aloud (on whenever the key is set) |
 
 `TRUST_PROXY=1` makes the server believe Railway's `X-Forwarded-Proto` and `X-Real-IP` headers. Set it only where the server is reachable solely through Railway's edge, never on a server exposed directly.
 
@@ -81,5 +82,6 @@ Source: [Railway point-in-time recovery](https://docs.railway.com/volumes/point-
 - **Recovery:** enable point-in-time recovery (owner decision, small running cost) and run one restore drill, which proves the 15-minute RPO. The alternative is an owner decision to accept daily backups.
 - **No India region:** data is stored in Singapore. The earlier plan asked for an India region. Confirm with the DPDP/legal review (D5, D6).
 - **One replica only:** rate limits for connection codes and bill emails are kept in memory.
-- **Secrets not yet set**, so owner setup, sign-in, bill emails and alerts do not work on the hosted server yet.
+- **Bill emails and alerts** stay off until `BREVO_SENDER_EMAIL` and `OWNER_ALERT_EMAIL` are set.
+- **AI data terms:** the assistant goes through OpenRouter. The business decisions require providers that neither keep nor train on the data. Check the OpenRouter account's privacy settings (no training; zero data retention) before real shop data.
 - **Human security review** of the proxy trust change (`TRUST_PROXY`) is still required.
