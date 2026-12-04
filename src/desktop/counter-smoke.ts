@@ -1,8 +1,9 @@
 // End-to-end check of the production counter in Electron: throwaway profile, fictional shop, WhatsApp and email stubbed.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { RESTORE_BLOCK_MESSAGE } from '../counter/restore.js';
 import { CounterDatabase, isPlaintextDatabase } from '../counter/sqlite.js';
 import { _electron as electron, type Page } from 'playwright';
 import { DEV_IMEIS, seedDevCounter } from '../counter/dev-seed.js';
@@ -258,6 +259,8 @@ try {
   await page.getByText('Corrected Demo USB-C cable 1 m: -1.').waitFor();
   assert.deepEqual(errors, []);
   await application.close();
+  const backup = join(profile, 'backup-counter.db');
+  copyFileSync(join(profile, 'counter.db'), backup); // the app has closed, so the one file holds everything
 
   // Restart: the sale and stock survive, and a new sign-in is required.
   application = await launch();
@@ -271,6 +274,8 @@ try {
   await again.getByRole('button', { name: new RegExp(expectedInvoice) }).click();
   await again.getByTestId('invoice-net').filter({ hasText: '₹684.40' }).waitFor();
   await again.getByRole('button', { name: 'Back to billing' }).click();
+  // One more bill after the backup was taken.
+  assert.deepEqual(await again.evaluate(() => window.counter!.completeSale({ checkoutId: 'after-backup', lines: [{ sku: 'DEMO-CASE-01', quantity: 1, priceVersion: 1 }], payment: { method: 'upi' } })).then(result => (result as { ok: boolean }).ok), true);
   const key = await readDatabaseKey(application, profile);
   await application.close();
 
@@ -288,6 +293,17 @@ try {
   assert.deepEqual(sequences, sequences.map((_, index) => index + 1), 'sync sequence has no gaps');
   assert.deepEqual({ ...phones }, { stock: 3, units: 3 }, 'phone stock equals phones in stock');
   assert.deepEqual({ ...phoneValue }, { value: 3 * 1050000, own: 3 * 1050000 }, 'phone stock value equals the phones\' own costs');
+
+  // Restoring the older backup of counter.db: the counter refuses to bill at once, with no server to ask (D3).
+  copyFileSync(backup, join(profile, 'counter.db'));
+  application = await launch();
+  const restored = await application.firstWindow();
+  await restored.getByRole('button', { name: 'Demo Owner' }).click();
+  await restored.keyboard.type('246810', { delay: 60 });
+  await restored.getByRole('searchbox', { name: 'Search products' }).waitFor();
+  assert.deepEqual(await restored.evaluate(() => window.counter!.completeSale({ checkoutId: 'on-restored', lines: [{ sku: 'DEMO-CASE-01', quantity: 1, priceVersion: 1 }], payment: { method: 'upi' } })),
+    { ok: false, error: RESTORE_BLOCK_MESSAGE });
+  await application.close();
 
   // First run on a fresh laptop: an empty profile asks to connect first (the full connect flow is in npm run rehearse:sync).
   const freshProfile = mkdtempSync(join(tmpdir(), 'stockroom-setup-'));
