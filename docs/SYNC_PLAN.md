@@ -360,7 +360,7 @@ Built, on branch `feature/owner-reports`. It is based on the sync work plus `mai
 ## 6. Guardrails and Blockers That Still Apply
 
 - Human review is required for sync, security, financial logic, migrations and deployment (AGENTS.md). Agent-written migrations are not applied without approval.
-- The Windows proof-of-concept gate ([delivery plan](DELIVERY_PLAN.md) milestone 2) and the **at-rest encryption go-live blocker** for the counter database and PIN hashes still apply. The device secret adds one more item to protect.
+- The Windows proof-of-concept gate ([delivery plan](DELIVERY_PLAN.md) milestone 2) still applies. The **at-rest encryption go-live blocker** for the counter database and PIN hashes is addressed by whole-database encryption with a DPAPI-protected key (2026-12-04, pending human security review); encrypted backups that survive the loss of a laptop remain open for step 7. The device secret was already DPAPI-protected.
 - Real customer data (mobiles, names, emails) does not reach the server until D5 and D6 are settled.
 - AI and speech providers (Anthropic, Sarvam) need approval before they see real shop data ([AI requirements](AI_REQUIREMENTS.md) §5).
 - Version pins and the repository layout for the server are chosen when slice 1 starts. Nothing here commits to them.

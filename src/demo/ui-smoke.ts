@@ -5,9 +5,9 @@ import { createServer, type ViteDevServer } from 'vite';
 import { createDemoServer } from './server.js';
 
 // Voice path stand-ins: Sarvam returns a fixed Marathi question; Claude answers in Marathi.
-/** 1.5 s of silence as a WAV file, so read-aloud really plays in the test. */
+/** 6 s of silence as a WAV file, so read-aloud really plays in the test and is still playing when "Stop" is clicked on slower machines. */
 function silentWav(): Uint8Array {
-  const samples = 24000;
+  const samples = 96000;
   const wav = Buffer.alloc(44 + samples * 2);
   wav.write('RIFF', 0); wav.writeUInt32LE(36 + samples * 2, 4); wav.write('WAVEfmt ', 8);
   wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);

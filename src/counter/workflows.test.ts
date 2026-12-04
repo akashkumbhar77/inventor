@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import { CounterDatabase } from './sqlite.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Actor } from '../domain/permissions.js';
 import { openCounterDatabase } from './database.js';
@@ -14,9 +14,9 @@ const manager: Actor = { userId: 'manager', grants: [{ branchId: 'branch-a', rol
 const inventoryLead: Actor = { userId: 'inventory-lead', grants: [{ branchId: 'branch-a', role: 'inventory_lead' }], authenticatedAt: NOW - 60_000 };
 const inventoryStaff: Actor = { userId: 'inventory-staff', grants: [{ branchId: 'branch-a', role: 'inventory_staff' }], authenticatedAt: NOW - 60_000 };
 const cashier: Actor = { userId: 'cashier', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 };
-const open: DatabaseSync[] = [];
+const open: CounterDatabase[] = [];
 
-function seeded(): DatabaseSync {
+function seeded(): CounterDatabase {
   const database = openCounterDatabase(':memory:');
   open.push(database);
   database.exec(`
@@ -29,7 +29,7 @@ function seeded(): DatabaseSync {
   return database;
 }
 
-function sell(database: DatabaseSync, quantity = 2) {
+function sell(database: CounterDatabase, quantity = 2) {
   return completeSale(database, cashier, {
     checkoutId: 'checkout-1', branchId: 'branch-a',
     lines: [{ sku: 'A-000001', quantity }], payment: { method: 'upi' },

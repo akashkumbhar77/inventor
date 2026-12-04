@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { CounterDatabase } from './sqlite.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OFFLINE_SESSION_MS, can, type Actor } from '../domain/permissions.js';
 import { MIGRATIONS, openCounterDatabase } from './database.js';
@@ -10,14 +10,14 @@ import { completeSale } from './sale.js';
 const NOW = Date.parse('2026-11-28T10:00:00Z');
 const cashier: Actor = { userId: 'user-cashier-a', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 };
 const UPI = { method: 'upi' } as const;
-const open: DatabaseSync[] = [];
+const open: CounterDatabase[] = [];
 const dirs: string[] = [];
 const actorWithRole = (role: string): Actor => ({
   ...cashier,
   grants: [{ branchId: 'branch-a', role } as unknown as Actor['grants'][number]],
 });
 
-function seeded(path = ':memory:'): DatabaseSync {
+function seeded(path = ':memory:'): CounterDatabase {
   const database = openCounterDatabase(path);
   open.push(database);
   database.exec(`
@@ -29,9 +29,9 @@ function seeded(path = ':memory:'): DatabaseSync {
   return database;
 }
 
-const count = (database: DatabaseSync, table: string) => Number(database.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n);
-const stock = (database: DatabaseSync, sku: string) => Number(database.prepare('SELECT quantity FROM inventory WHERE sku = ?').get(sku)!.quantity);
-const noEffects = (database: DatabaseSync) => ['sales', 'sale_lines', 'movements', 'audit_events', 'outbox'].forEach(t => expect(count(database, t)).toBe(0));
+const count = (database: CounterDatabase, table: string) => Number(database.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n);
+const stock = (database: CounterDatabase, sku: string) => Number(database.prepare('SELECT quantity FROM inventory WHERE sku = ?').get(sku)!.quantity);
+const noEffects = (database: CounterDatabase) => ['sales', 'sale_lines', 'movements', 'audit_events', 'outbox'].forEach(t => expect(count(database, t)).toBe(0));
 
 afterEach(() => {
   open.splice(0).forEach(database => database.isOpen && database.close());
@@ -205,7 +205,7 @@ describe('counter database migrations', () => {
     const dir = mkdtempSync(join(tmpdir(), 'counter-'));
     dirs.push(dir);
     const path = join(dir, 'counter.db');
-    const v1 = new DatabaseSync(path);
+    const v1 = new CounterDatabase(path);
     v1.exec(`${MIGRATIONS[0]} PRAGMA user_version = 1;
       INSERT INTO devices (id, branch_id) VALUES ('device-a', 'branch-a');
       INSERT INTO sales (id, checkout_id, request_key, branch_id, device_id, user_id, total_paise, created_at, payment_method, tendered_paise, change_paise)

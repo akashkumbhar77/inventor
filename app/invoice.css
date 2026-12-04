@@ -86,7 +86,7 @@
 .amount-due { display: grid; grid-template-columns: minmax(0, 1fr) 150px; border-bottom: 1.4px solid var(--bill-rule); font-size: 12px; font-weight: 700; }
 .amount-due span, .amount-due strong { padding: 9px; }
 .amount-due span { color: var(--bill-red); }
-.amount-due strong { border-left: 1px solid var(--bill-rule); font-size: 18px; text-align: right; white-space: nowrap; }
+.amount-due strong { border-left: 1px solid var(--bill-rule); font-size: 18px; font-weight: 700; text-align: right; white-space: nowrap; }
 .amount-words { padding: 8px 9px; border-bottom: 1px solid var(--bill-rule); font-size: 10px; line-height: 1.4; }
 .amount-words strong { display: block; margin-top: 4px; font-size: 11px; }
 .signature-area { display: grid; grid-template-rows: 1fr 35px; min-height: 130px; }

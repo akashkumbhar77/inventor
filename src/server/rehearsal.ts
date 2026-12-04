@@ -12,7 +12,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { copyFileSync, createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { CounterDatabase, isPlaintextDatabase } from '../counter/sqlite.js';
+import { readDatabaseKey } from '../desktop/test-database-key.js';
 import pg from 'pg';
 import { chromium, _electron as electron, type Browser, type ElectronApplication, type Page } from 'playwright';
 import { DEV_IMEIS } from '../counter/dev-seed.js';
@@ -52,8 +53,10 @@ const step = (text: string) => {
 // --- Counter: fictional dev profile, renamed (before any sale) to a device ID unique to this run.
 writeFileSync(shopFile, JSON.stringify(TEST_SHOP));
 const counterPath = join(profile, 'counter.db');
-const onCounterDb = <T>(work: (counter: DatabaseSync) => T): T => {
-  const counter = new DatabaseSync(counterPath);
+/** The counter's database key, read from the app once it has encrypted the seeded database on first start. */
+let counterKey: Buffer | undefined;
+const onCounterDb = <T>(work: (counter: CounterDatabase) => T): T => {
+  const counter = new CounterDatabase(counterPath, { key: isPlaintextDatabase(counterPath) ? undefined : counterKey });
   try {
     return work(counter);
   } finally {
@@ -104,6 +107,7 @@ const counterSecret = () => application!.evaluate(({ safeStorage }, file) => {
 async function launchCounter(): Promise<Page> {
   application = await electron.launch({ args: ['.', '--counter'], env: { ...process.env, STOCKROOM_PROFILE_DIR: profile, STOCKROOM_SHOP_PROFILE: shopFile } });
   const page = await application.firstWindow();
+  counterKey ??= await readDatabaseKey(application, profile);
   currentPage = page;
   return page;
 }

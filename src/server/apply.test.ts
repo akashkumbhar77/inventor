@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from '../counter/sqlite.js';
 import type { LoggerService } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Actor } from '../domain/permissions.js';
@@ -22,7 +22,7 @@ const logger: LoggerService = { log() {}, error() {}, warn: (message: unknown, f
 
 let db: SyncDatabase;
 let closeDb: () => Promise<void>;
-let counter: DatabaseSync;
+let counter: CounterDatabase;
 let pushed = 0;
 
 /** Sends everything the counter has queued since the last call. */

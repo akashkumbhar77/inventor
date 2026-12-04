@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import type { Actor } from '../domain/permissions.js';
 import { can } from '../domain/permissions.js';
 import { syncDeviceId } from './provision.js';
@@ -10,7 +10,7 @@ export interface PurchaseOrderRequest { requestId: string; supplierName: string;
 export interface PurchaseReceiptLine { sku: string; quantity: number; unitCostPaise: number }
 export interface PurchaseReceiptRequest { requestId: string; purchaseOrderId: string; lines: readonly PurchaseReceiptLine[] }
 
-export function listPurchaseOrders(database: DatabaseSync) {
+export function listPurchaseOrders(database: CounterDatabase) {
   return database.prepare(`SELECT po.id, po.branch_id, po.supplier_name, po.reference, po.status, po.created_at,
     pol.sku, pol.ordered_quantity, pol.unit_cost_paise,
     coalesce((SELECT sum(prl.quantity) FROM purchase_receipts pr JOIN purchase_receipt_lines prl ON prl.receipt_id = pr.id
@@ -26,13 +26,13 @@ export function listPurchaseOrders(database: DatabaseSync) {
     }, []);
 }
 
-function device(database: DatabaseSync) {
+function device(database: CounterDatabase) {
   const row = database.prepare('SELECT id, branch_id, last_sequence, last_seen_at FROM devices').get();
   if (!row) throw new Error('Counter is not provisioned');
   return row;
 }
 
-export function createPurchaseOrder(database: DatabaseSync, actor: Actor, request: PurchaseOrderRequest, now = Date.now()) {
+export function createPurchaseOrder(database: CounterDatabase, actor: Actor, request: PurchaseOrderRequest, now = Date.now()) {
   if (!request.requestId || !request.supplierName.trim()) throw new Error('PO request and supplier are required');
   if (!Array.isArray(request.lines) || request.lines.length === 0 || request.lines.length > 200) throw new Error('Add at least one PO line');
   const skus = new Set<string>();
@@ -84,7 +84,7 @@ export function createPurchaseOrder(database: DatabaseSync, actor: Actor, reques
   }
 }
 
-export function receivePurchase(database: DatabaseSync, actor: Actor, request: PurchaseReceiptRequest, now = Date.now()) {
+export function receivePurchase(database: CounterDatabase, actor: Actor, request: PurchaseReceiptRequest, now = Date.now()) {
   if (!request.requestId || !request.purchaseOrderId) throw new Error('Receipt request and purchase order are required');
   if (!Array.isArray(request.lines) || request.lines.length === 0) throw new Error('Add at least one receipt line');
   const skus = new Set<string>();

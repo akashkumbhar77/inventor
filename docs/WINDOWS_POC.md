@@ -40,15 +40,15 @@ Then check by hand, and copy everything into [business decisions](BUSINESS_DECIS
 3. On first launch the counter shows **Connect this counter**. Enter the server address and connection code shown in the owner app. The branch comes from the code (bills are numbered `A/2026-27/0001` and `B/2026-27/0001`) and cannot be changed afterwards. The laptop needs to reach the server this once.
 4. The staff appear on the sign-in screen after the first sync. Sign in with the PIN set in the owner app.
 
-**If a laptop has to be restored from a backup copy of `counter.db`** (test builds only; a restore tool comes with backups in step 7):
-1. Close the app and copy the backup over `%APPDATA%\Stockroom Counter\counter.db`, deleting any `counter.db-wal` and `counter.db-shm` next to it.
+**If a laptop has to be restored from a backup copy of `counter.db`** (test builds only; a restore tool comes with backups in step 7). The database is encrypted with a key that only the same laptop and Windows account can unlock (decided 2026-12-04), so this works only for a backup taken on **that** laptop under **that** Windows user. A backup copied to another laptop cannot be opened.
+1. Close the app and copy the backup over `%APPDATA%\Stockroom Counter\counter.db`, deleting any `counter.db-wal` and `counter.db-shm` next to it. Never delete `counter-key.json`.
 2. Start the app **with the server reachable**. Sign in as the owner and press Sync now. The strip says "Restored from a backup", and billing stays stopped.
 3. In the owner app make a connection code for that branch. On the counter choose **Connect to server** and enter it. The counter registers again as a replacement.
 4. In the owner app, check **Sync issues** for "restore lost changes" and count that counter's stock.
 
 Do not bill on a restored laptop before step 3: until it reaches the server it can reuse invoice numbers.
 
-Data lives in `%APPDATA%\Stockroom Counter\counter.db`. Uninstalling keeps it; reinstalling or upgrading picks it up again. To start over on a test laptop, uninstall, delete that folder, and reinstall.
+Data lives in `%APPDATA%\Stockroom Counter\counter.db`, encrypted; its key is in `counter-key.json` next to it, itself protected by Windows for the signed-in user. Give each counter's Windows account a password (and turn on BitLocker where Windows Pro allows it): the key is only as safe as the Windows sign-in. The first start of a build from 2026-12-04 or later encrypts an older, unencrypted `counter.db` in place. Uninstalling keeps both files; reinstalling or upgrading picks them up again. To start over on a test laptop, uninstall, delete that folder, and reinstall.
 
 While the counter is in test mode, sign-in does not expire after 24 hours (decided 2026-11-29, see business decisions §7). PINs and the 5-attempt lockout still apply, but without the daily expiry someone with the laptop can keep guessing PINs over many days, so keep test laptops with staff and use a PIN that is not easy to guess.
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { looksLikeImei } from '../domain/barcode.js';
 
 /** One phone: IMEI 1 and, for dual-SIM phones, IMEI 2. */
@@ -26,7 +26,7 @@ export function validateUnits(units: unknown): PhoneUnit[] {
 }
 
 /** Records phones arriving in stock, each at its own purchase cost. Any IMEI already on record is refused. */
-export function addUnits(database: DatabaseSync, branchId: string, sku: string, units: readonly PhoneUnit[], ref: { receiptId?: string; adjustmentId?: string }, createdAt: string, costPaise: number): void {
+export function addUnits(database: CounterDatabase, branchId: string, sku: string, units: readonly PhoneUnit[], ref: { receiptId?: string; adjustmentId?: string }, createdAt: string, costPaise: number): void {
   const perUnit = database.prepare('SELECT imeis_per_unit FROM products WHERE sku = ?').get(sku)?.imeis_per_unit;
   if (perUnit !== 1 && perUnit !== 2) throw new Error('Set how many IMEIs each phone has (1 or 2) in Edit product first');
   for (const unit of units) {
@@ -52,7 +52,7 @@ export function addUnits(database: DatabaseSync, branchId: string, sku: string, 
 const totalCost = (costs: (number | null)[]): number | null => (costs.some(cost => cost === null) ? null : costs.reduce<number>((sum, cost) => sum + cost!, 0));
 
 /** Takes specific phones out of stock (sold or removed), found by either IMEI. Returns their IMEIs (for the bill) and their own total cost. */
-export function takeUnits(database: DatabaseSync, branchId: string, sku: string, codes: readonly string[], status: 'sold' | 'removed', ref: { saleId?: string; adjustmentId?: string }, updatedAt: string): { phones: PhoneUnit[]; costPaise: number | null } {
+export function takeUnits(database: CounterDatabase, branchId: string, sku: string, codes: readonly string[], status: 'sold' | 'removed', ref: { saleId?: string; adjustmentId?: string }, updatedAt: string): { phones: PhoneUnit[]; costPaise: number | null } {
   const find = database.prepare('SELECT u.id, u.sku, u.branch_id, u.imei, u.imei2, u.status, u.cost_paise FROM serial_codes c JOIN serial_units u ON u.id = c.unit_id WHERE c.code = ?');
   const costs: (number | null)[] = [];
   const update = database.prepare('UPDATE serial_units SET status = ?, sale_id = coalesce(?, sale_id), adjustment_id = coalesce(?, adjustment_id), updated_at = ? WHERE id = ?');
@@ -72,7 +72,7 @@ export function takeUnits(database: DatabaseSync, branchId: string, sku: string,
 }
 
 /** Puts phones removed by a correction back in stock at their own stored cost (e.g. a wrong correction). */
-export function restoreUnits(database: DatabaseSync, branchId: string, sku: string, codes: readonly string[], adjustmentId: string, updatedAt: string): number | null {
+export function restoreUnits(database: CounterDatabase, branchId: string, sku: string, codes: readonly string[], adjustmentId: string, updatedAt: string): number | null {
   const find = database.prepare('SELECT u.id, u.sku, u.branch_id, u.status, u.cost_paise FROM serial_codes c JOIN serial_units u ON u.id = c.unit_id WHERE c.code = ?');
   const update = database.prepare("UPDATE serial_units SET status = 'in_stock', adjustment_id = ?, updated_at = ? WHERE id = ?");
   const restored = new Set<string>();
@@ -90,7 +90,7 @@ export function restoreUnits(database: DatabaseSync, branchId: string, sku: stri
 }
 
 /** Looks up a phone by either IMEI, for scanning at the counter. */
-export function findPhone(database: DatabaseSync, code: string): { sku: string; imei: string; imei2: string | null; status: string; atThisBranch: boolean } | null {
+export function findPhone(database: CounterDatabase, code: string): { sku: string; imei: string; imei2: string | null; status: string; atThisBranch: boolean } | null {
   const unit = database.prepare(`SELECT u.sku, u.imei, u.imei2, u.status, u.branch_id = d.branch_id AS here
     FROM serial_codes c JOIN serial_units u ON u.id = c.unit_id JOIN devices d WHERE c.code = ?`).get(code);
   if (!unit) return null;

@@ -1,11 +1,11 @@
-import { DatabaseSync } from 'node:sqlite';
+import { CounterDatabase, encryptDatabaseFile, isPlaintextDatabase } from './sqlite.js';
 
 const appendOnly = (table: string) => `
   CREATE TRIGGER ${table}_no_update BEFORE UPDATE ON ${table} BEGIN SELECT RAISE(ABORT, '${table} is append-only'); END;
   CREATE TRIGGER ${table}_no_delete BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, '${table} is append-only'); END;`;
 
 /** Ordered counter schema migrations. Never edit a released entry; append a new one. Index + 1 = PRAGMA user_version. */
-export const MIGRATIONS: readonly (string | ((database: DatabaseSync) => void))[] = [
+export const MIGRATIONS: readonly (string | ((database: CounterDatabase) => void))[] = [
   `
   CREATE TABLE devices (id TEXT PRIMARY KEY, branch_id TEXT NOT NULL, last_sequence INTEGER NOT NULL DEFAULT 0 CHECK (last_sequence >= 0),
     last_seen_at INTEGER NOT NULL DEFAULT 0);
@@ -170,9 +170,20 @@ export const MIGRATIONS: readonly (string | ((database: DatabaseSync) => void))[
   `,
 ];
 
+export interface OpenCounterDatabaseOptions {
+  /**
+   * Encrypts the database with this key (go-live blocker, 2026-11-28). An existing unencrypted database is
+   * encrypted first. Without a key the file is unencrypted: tests and the development seed only.
+   */
+  key?: Buffer;
+  now?: number;
+}
+
 /** Opens (creating if needed) the counter database and applies pending migrations, each in its own transaction. */
-export function openCounterDatabase(path: string, now = Date.now()): DatabaseSync {
-  const database = new DatabaseSync(path);
+export function openCounterDatabase(path: string, options: OpenCounterDatabaseOptions = {}): CounterDatabase {
+  const now = options.now ?? Date.now();
+  if (options.key && path !== ':memory:' && isPlaintextDatabase(path)) encryptDatabaseFile(path, options.key);
+  const database = new CounterDatabase(path, { key: options.key });
   try {
     database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
     const current = Number(database.prepare('PRAGMA user_version').get()?.user_version);

@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { z } from 'zod';
 import { syncDeviceId } from './provision.js';
 import { ConnectionCheckError, enrolCounter } from './sync-connect.js';
 
 /** Set when the server holds more of this counter's changes than it does: it was restored from a backup (D3). */
 export const RESTORE_FLAG = 'restore_detected';
-export const isRestoreBlocked = (database: DatabaseSync) => database.prepare('SELECT 1 FROM sync_state WHERE key = ?').get(RESTORE_FLAG) !== undefined;
-export const markRestoreDetected = (database: DatabaseSync) =>
+export const isRestoreBlocked = (database: CounterDatabase) => database.prepare('SELECT 1 FROM sync_state WHERE key = ?').get(RESTORE_FLAG) !== undefined;
+export const markRestoreDetected = (database: CounterDatabase) =>
   database.prepare("INSERT INTO sync_state (key, value) VALUES (?, '1') ON CONFLICT (key) DO NOTHING").run(RESTORE_FLAG);
 export const RESTORE_BLOCK_MESSAGE = 'This counter was restored from a backup. Ask the owner for a connection code and reconnect it (Connect to server) before billing or changing stock.';
 
@@ -32,7 +32,7 @@ export interface Reregistration {
  * the replacement ID is kept before the server sees it, the server side is repeatable, and the local changes are one
  * transaction. The caller saves the returned secret only after this returns.
  */
-export async function reregisterAsReplacement(database: DatabaseSync, input: { url: string; code: string; appVersion: string; fetch?: typeof fetch; now?: () => number }): Promise<Reregistration> {
+export async function reregisterAsReplacement(database: CounterDatabase, input: { url: string; code: string; appVersion: string; fetch?: typeof fetch; now?: () => number }): Promise<Reregistration> {
   const send = input.fetch ?? fetch;
   const now = input.now ?? Date.now;
   const device = database.prepare('SELECT id, branch_id, branch_code, last_sequence FROM devices').get()!;

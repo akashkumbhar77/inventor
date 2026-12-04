@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import type { Actor } from '../domain/permissions.js';
 import { can } from '../domain/permissions.js';
 import { syncDeviceId } from './provision.js';
@@ -50,7 +50,7 @@ function spreadsheetSafe(value: string): string {
   return /^[\t\r\n ]*[=+\-@]/.test(value) ? `'${value}` : value;
 }
 
-export function previewProductCsv(database: DatabaseSync, text: string): CsvPreview {
+export function previewProductCsv(database: CounterDatabase, text: string): CsvPreview {
   let records: string[][];
   try { records = parseCsv(text); }
   catch (error) { return { valid: false, rows: [], errors: [error instanceof Error ? error.message : 'Invalid CSV'] }; }
@@ -99,7 +99,7 @@ export function previewProductCsv(database: DatabaseSync, text: string): CsvPrev
   return { valid: errors.length === 0, rows, errors };
 }
 
-export function importProductCsv(database: DatabaseSync, actor: Actor, requestId: string, text: string, now = Date.now()) {
+export function importProductCsv(database: CounterDatabase, actor: Actor, requestId: string, text: string, now = Date.now()) {
   if (!requestId) throw new Error('Import request ID is required');
   const key = `catalog_import:${requestId}`;
   const textHash = Buffer.from(text).toString('base64url');

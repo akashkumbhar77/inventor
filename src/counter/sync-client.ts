@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { ASSIGNABLE_ROLES } from '../domain/permissions.js';
 import { z } from 'zod';
 import { syncDeviceId } from './provision.js';
@@ -43,7 +43,7 @@ const responseSchema = z.object({
  * Sends unacknowledged outbox entries in sequence order, 50 at a time, and records each acknowledgement locally.
  * Safe to call again at any point: the server deduplicates by operation ID. Network errors propagate and leave the queue as it was.
  */
-export async function pushOutbox(database: DatabaseSync, target: SyncTarget, options: { fetch?: typeof fetch; now?: () => number } = {}): Promise<PushSummary> {
+export async function pushOutbox(database: CounterDatabase, target: SyncTarget, options: { fetch?: typeof fetch; now?: () => number } = {}): Promise<PushSummary> {
   const send = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const summary: PushSummary = { sent: 0, acknowledged: 0, paused: false, requestIds: [] };
@@ -121,7 +121,7 @@ export interface PullSummary {
  * Downloads changes for this counter's branch after its stored cursor and applies each in its own transaction with the
  * cursor, so a crash or retry never applies one twice. Staff records carry their full state.
  */
-export async function pullChanges(database: DatabaseSync, target: SyncTarget, options: { fetch?: typeof fetch; now?: () => number } = {}): Promise<PullSummary> {
+export async function pullChanges(database: CounterDatabase, target: SyncTarget, options: { fetch?: typeof fetch; now?: () => number } = {}): Promise<PullSummary> {
   const send = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const summary: PullSummary = { applied: 0, staffIds: [], requestIds: [], unknownKind: null, productCommands: 0 };
@@ -194,7 +194,7 @@ const productCommandSchema = z.strictObject({
     hsnCode: z.string().regex(/^\d{4,8}$/).optional(),
   }),
 });
-const saveCursor = (database: DatabaseSync, seq: number) =>
+const saveCursor = (database: CounterDatabase, seq: number) =>
   database.prepare("INSERT INTO sync_state (key, value) VALUES ('downlink_cursor', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(String(seq));
 
 /**
@@ -202,7 +202,7 @@ const saveCursor = (database: DatabaseSync, seq: number) =>
  * products and the edit syncs back like any other. Merged onto the product as it is now, keeping its barcodes.
  * A command the counter cannot apply is reported back (command.rejected) rather than dropped.
  */
-function applyProductCommand(database: DatabaseSync, command: z.infer<typeof productCommandSchema>, seq: number, branchId: string, now: number): void {
+function applyProductCommand(database: CounterDatabase, command: z.infer<typeof productCommandSchema>, seq: number, branchId: string, now: number): void {
   // Already applied (e.g. the cursor update was lost after the edit committed): only move the cursor.
   if (database.prepare('SELECT 1 FROM product_edits WHERE id = ?').get(command.commandId)) {
     saveCursor(database, seq);

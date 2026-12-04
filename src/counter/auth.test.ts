@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { CounterDatabase } from './sqlite.js';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hashPin, verifyPin } from '../auth/pin.js';
 import { OFFLINE_SESSION_MS } from '../domain/permissions.js';
@@ -10,14 +10,14 @@ import { TEST_SHOP } from './test-fixtures.js';
 const NOW = Date.parse('2026-11-28T10:00:00Z');
 const PIN = '482913';
 let pinHash = '';
-const open: DatabaseSync[] = [];
+const open: CounterDatabase[] = [];
 
 beforeAll(async () => {
   pinHash = await hashPin(PIN);
 });
 
-function provisioned(overrides: { onlineVerifiedAt?: number; active?: boolean } = {}): DatabaseSync {
-  const database = openCounterDatabase(':memory:', NOW - 3_600_000);
+function provisioned(overrides: { onlineVerifiedAt?: number; active?: boolean } = {}): CounterDatabase {
+  const database = openCounterDatabase(':memory:', { now: NOW - 3_600_000 });
   open.push(database);
   database.exec(`
     INSERT INTO devices (id, branch_id, branch_code) VALUES ('device-a', 'branch-a', 'A');
@@ -31,7 +31,7 @@ function provisioned(overrides: { onlineVerifiedAt?: number; active?: boolean } 
   return database;
 }
 
-const failures = (database: DatabaseSync) => database.prepare("SELECT action FROM audit_events WHERE action LIKE 'signin.%'").all().map(row => row.action);
+const failures = (database: CounterDatabase) => database.prepare("SELECT action FROM audit_events WHERE action LIKE 'signin.%'").all().map(row => row.action);
 
 afterEach(() => open.splice(0).forEach(database => database.close()));
 
