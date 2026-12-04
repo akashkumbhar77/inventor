@@ -600,6 +600,8 @@ function ValuePanel({ version }: { version: number }) {
 }
 
 /** Owner: receive stock, add products, see stock value. Owner and manager: correct stock. */
+type StockTask = 'receive' | 'add' | 'edit' | 'correct' | 'operations' | 'value' | 'scanner';
+
 export function StockScreen({ caps, branchId }: { caps: Capabilities; branchId: 'branch-a' | 'branch-b' | null }) {
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [version, setVersion] = useState(0);
@@ -608,6 +610,7 @@ export function StockScreen({ caps, branchId }: { caps: Capabilities; branchId: 
   const [message, setMessage] = useState('');
   const formRef = useRef<HTMLElement>(null);
   const [testing, setTesting] = useState(false);
+  const [task, setTask] = useState<StockTask | null>(null);
   const closeTest = useCallback(() => setTesting(false), []);
   const canUseOperations = caps.canRecordReturn || caps.canManageTransfers || caps.canViewTransfers || caps.canCreatePurchaseOrder
     || caps.canReceivePurchase || caps.canViewPurchaseOrders || caps.canManageStock;
@@ -618,22 +621,40 @@ export function StockScreen({ caps, branchId }: { caps: Capabilities; branchId: 
   };
   useEffect(reload, []);
 
-  if (testing) return <main className="stock-screen"><ScannerTest catalog={catalog} onClose={closeTest} /></main>;
+  const tasks = ([
+    caps.canReceiveSpot && { id: 'receive', label: 'Receive stock', hint: 'Stock that arrived from a supplier' },
+    caps.canManageStock && { id: 'add', label: 'Add product', hint: 'A product the shop has not sold before' },
+    caps.canManageStock && { id: 'edit', label: 'Edit product', hint: 'Name, price, GST or barcode' },
+    caps.canAdjust && { id: 'correct', label: 'Correct stock', hint: 'Damaged, lost or miscounted' },
+    canUseOperations && { id: 'operations', label: 'Returns and transfers', hint: 'Returns, transfers, purchasing, catalog' },
+    caps.canSeeValue && { id: 'value', label: 'Stock value', hint: 'What the stock on hand cost' },
+    (caps.canManageStock || caps.canReceiveSpot) && { id: 'scanner', label: 'Test scanner', hint: 'Check the barcode scanner works' },
+  ].filter(Boolean) as { id: StockTask; label: string; hint: string }[]);
+  const current = tasks.find(item => item.id === task) ?? tasks[0];
+
   return (
     <main className="stock-screen">
-      {(caps.canManageStock || caps.canReceiveSpot) && <button type="button" className="big-button scanner-button" onClick={() => setTesting(true)}>Test scanner</button>}
-      <div className="stock-column">
-        {canUseOperations && <OperationsPanel catalog={catalog} reload={reload} branchId={branchId} caps={caps} />}
-        {caps.canReceiveSpot && <ReceivePanel catalog={catalog} reload={reload} onUnknownBarcode={code => {
-          // Unknown box: start the Add product form with this barcode filled in.
-          setPrefill(code); setFormKey(key => key + 1);
+      <nav className="stock-tasks" aria-labelledby="stock-tasks-heading">
+        <h2 id="stock-tasks-heading">What do you want to do?</h2>
+        <div role="tablist" aria-labelledby="stock-tasks-heading" aria-orientation="vertical">
+        {tasks.map(item => (
+          <button key={item.id} type="button" role="tab" id={`task-${item.id}`} aria-selected={current?.id === item.id} aria-controls="stock-task-panel"
+            onClick={() => { setTask(item.id); setTesting(item.id === 'scanner'); }}>
+            <strong>{item.label}</strong><small>{item.hint}</small>
+          </button>
+        ))}
+        </div>
+      </nav>
+      <div className="stock-task" role="tabpanel" id="stock-task-panel" aria-labelledby={current ? `task-${current.id}` : undefined}>
+        {current?.id === 'scanner' && testing && <ScannerTest catalog={catalog} onClose={() => { closeTest(); setTask(tasks[0]?.id ?? 'receive'); }} />}
+        {current?.id === 'operations' && <OperationsPanel catalog={catalog} reload={reload} branchId={branchId} caps={caps} />}
+        {current?.id === 'receive' && <ReceivePanel catalog={catalog} reload={reload} onUnknownBarcode={code => {
+          // Unknown box: open Add product with this barcode filled in.
+          setPrefill(code); setFormKey(key => key + 1); setTask('add');
           setMessage(`Barcode ${code} is new. Fill in the product; it is ready with this barcode.`);
-          formRef.current?.scrollIntoView();
         }} />}
-        {caps.canAdjust && <CorrectPanel catalog={catalog} reload={reload} />}
-      </div>
-      <div className="stock-column">
-        {caps.canManageStock && (
+        {current?.id === 'correct' && <CorrectPanel catalog={catalog} reload={reload} />}
+        {current?.id === 'add' && (
           <section className="stock-panel" ref={formRef}>
             {message && <p className="notice" role="status">{message}</p>}
             <ProductForm key={formKey} initialBarcode={prefill} allowOpeningStock={caps.canReceiveSpot} onSaved={sku => {
@@ -641,8 +662,8 @@ export function StockScreen({ caps, branchId }: { caps: Capabilities; branchId: 
             }} />
           </section>
         )}
-        {caps.canManageStock && <EditPanel catalog={catalog} reload={reload} />}
-        {caps.canSeeValue && <ValuePanel version={version} />}
+        {current?.id === 'edit' && <EditPanel catalog={catalog} reload={reload} />}
+        {current?.id === 'value' && <ValuePanel version={version} />}
       </div>
     </main>
   );

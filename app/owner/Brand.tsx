@@ -1,11 +1,11 @@
-import { Store } from 'lucide-react';
+import { OWNER_BUILD, OWNER_VERSION } from './version.js';
 
-/** Shop name and mark, shown above the sign-in and setup forms. */
+/** Shop name and badge, shown above the sign-in and setup forms. */
 export function Brand() {
   return (
     <div className="auth-brand">
-      <span className="brand-mark" aria-hidden="true"><Store size={20} /></span>
-      <span><strong>Sairaj Electronics</strong><small>Owner workspace</small></span>
+      <span className="sme-badge" aria-hidden="true">SME</span>
+      <span><strong>Sairaj Mobile Store &amp; Electronics</strong><small>Owner's desk, version {OWNER_VERSION} ({OWNER_BUILD})</small></span>
     </div>
   );
 }

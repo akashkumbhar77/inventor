@@ -211,7 +211,7 @@ try {
     await add.getByRole('button', { name: 'Add staff' }).click();
     await owner.getByText(`${member.name} added.`).waitFor();
   }
-  await owner.getByRole('button', { name: 'Counters' }).click();
+  await owner.getByRole('button', { name: 'Counters', exact: true }).click();
   await owner.getByRole('button', { name: 'Make a connection code' }).click();
   const enrolmentCode = await owner.getByTestId('enrolment-code').innerText();
   assert.match(enrolmentCode, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
@@ -237,7 +237,7 @@ try {
   const secret = await counterSecret();
   assert.ok(!readFileSync(join(profile, 'sync.json'), 'utf8').includes(secret), 'device secret is stored encrypted');
   await owner.reload();
-  await owner.getByRole('button', { name: 'Counters' }).click();
+  await owner.getByRole('button', { name: 'Counters', exact: true }).click();
   await owner.getByRole('cell', { name: deviceId }).waitFor();
   assert.equal(await owner.getByRole('row', { name: new RegExp(deviceId) }).getByText('Syncing').count(), 1);
   step(`New counter connected first with the code (a wrong code and a down server were refused), took Branch A from the server, downloaded both staff, and the counter owner signed in with the PIN set in the owner app; owner app lists ${deviceId} as syncing`);
@@ -320,7 +320,7 @@ try {
   step(`Lost acknowledgement: all 9 changes resent, none duplicated; all 9 applied with no flags; the server's stock equals the counter's (${JSON.stringify(counterStock())}) and check-balances agrees`);
 
   // E2. D9: the owner changes a price in the owner app while the cashier has that item in an open bill.
-  await owner.getByRole('button', { name: 'Products' }).click();
+  await owner.getByRole('button', { name: 'Products', exact: true }).click();
   await owner.getByRole('row', { name: /Rehearsal cable/ }).getByRole('button', { name: 'Change…' }).click();
   const change = owner.getByRole('form', { name: 'Change Rehearsal cable' });
   await change.getByLabel('Price before GST ₹').fill('249');
@@ -343,14 +343,14 @@ try {
   const soldAt = (await central.query<{ price: number }>("SELECT l.unit_price_paise::int AS price FROM sale s JOIN sale_line l ON l.sale_id = s.id WHERE s.invoice_number = $1 AND s.device_id = $2", [repriced, deviceId])).rows;
   assert.deepEqual(soldAt, [{ price: 24900 }]);
   await owner.reload();
-  await owner.getByRole('button', { name: 'Products' }).click();
+  await owner.getByRole('button', { name: 'Products', exact: true }).click();
   await owner.getByRole('row', { name: /Rehearsal cable/ }).getByText('Applied on the counter').waitFor();
   await owner.getByRole('row', { name: /Rehearsal cable/ }).getByText('₹249.00').waitFor();
   assert.deepEqual(await centralStock(), counterStock());
   step(`Owner changed the cable to ₹249 in the owner app while the cashier had it in an open bill; after Sync now the sale was refused once, then ${repriced} completed at ₹249; the owner app shows the change applied and stock still matches`);
 
   // E2b. Step 5b: the owner's Insights page shows the synced sales, how current they are, and the busy hours.
-  await owner.getByRole('button', { name: 'Insights' }).click();
+  await owner.getByRole('button', { name: 'Insights', exact: true }).click();
   const todayPaise = Number((await central.query("SELECT coalesce(SUM(total_paise), 0)::bigint AS n FROM sale WHERE created_at >= date_trunc('day', now())")).rows[0].n);
   const todayBills = Number((await central.query("SELECT COUNT(*)::int AS n FROM sale WHERE created_at >= date_trunc('day', now())")).rows[0].n);
   await owner.getByTestId('sales-total').filter({ hasText: `₹${(todayPaise / 100).toLocaleString('en-IN', { maximumFractionDigits: 0 })}` }).waitFor();
@@ -367,7 +367,7 @@ try {
   await central.query("INSERT INTO product_barcode (branch_id, code, sku, linked_at) VALUES ('branch-b', '2000001000991', 'B-000001', now())");
   const feedBefore = Number((await central.query("SELECT COUNT(*)::int AS n FROM downlink_change WHERE branch_id = 'branch-a'")).rows[0].n);
   await owner.reload();
-  await owner.getByRole('button', { name: 'Products' }).click();
+  await owner.getByRole('button', { name: 'Products', exact: true }).click();
   const suggestion = owner.getByRole('region', { name: 'Same product at both branches?' });
   await suggestion.getByText('Type-C cable (Branch B)').waitFor();
   await suggestion.getByRole('button', { name: 'Same product – link them' }).click();
@@ -390,9 +390,9 @@ try {
   invoices.push(await sellCable(page));
   await strip(page, /^Sync paused · 1 waiting – contact the owner \(ref [0-9a-f]{8}\)$/);
   await owner.reload();
-  await owner.getByRole('button', { name: 'Counters' }).click();
+  await owner.getByRole('button', { name: 'Counters', exact: true }).click();
   await owner.getByRole('row', { name: new RegExp(deviceId) }).getByText('Paused').waitFor();
-  await owner.getByRole('button', { name: 'Sync issues' }).click();
+  await owner.getByRole('button', { name: 'Sync issues', exact: true }).click();
   await owner.getByText('1 counter is paused.').waitFor();
   await owner.getByRole('button', { name: 'Resolve…' }).click();
   await owner.getByLabel('What was wrong, and what did you do?').fill('Forged gap operation sent by the rehearsal');
@@ -430,7 +430,7 @@ try {
   await page.getByRole('button', { name: /Complete sale/ }).click();
   await page.getByRole('alert').filter({ hasText: 'restored from a backup' }).first().waitFor();
   await owner.reload();
-  await owner.getByRole('button', { name: 'Counters' }).click();
+  await owner.getByRole('button', { name: 'Counters', exact: true }).click();
   await owner.getByRole('button', { name: 'Make a connection code' }).click();
   const restoreCode = await owner.getByTestId('enrolment-code').innerText();
   await page.getByRole('button', { name: 'Connect to server' }).click();
@@ -449,10 +449,10 @@ try {
   await page.getByRole('button', { name: 'New bill' }).click();
   await strip(page, /^Synced at [^·]+$/);
   await owner.reload();
-  await owner.getByRole('button', { name: 'Counters' }).click();
+  await owner.getByRole('button', { name: 'Counters', exact: true }).click();
   await owner.getByRole('row', { name: new RegExp(oldDeviceId) }).getByText('Revoked').waitFor();
   await owner.getByRole('row', { name: new RegExp(deviceId) }).getByText('Syncing').waitFor();
-  await owner.getByRole('button', { name: 'Sync issues' }).click();
+  await owner.getByRole('button', { name: 'Sync issues', exact: true }).click();
   await owner.getByText('restore lost changes').waitFor();
   const serverStock = await centralStockAll();
   const local = counterStock();

@@ -119,3 +119,158 @@ fieldset.field legend { padding: 0 4px; }
   .card { padding: 16px; }
   .overview-head h1 { font-size: 23px; }
 }
+
+/* Sidebar: live counter status (opens Counters) */
+button.sidebar-status { width: 100%; background: none; text-align: left; font: inherit; color: #e2e8f0; cursor: pointer; }
+button.sidebar-status:hover { background: var(--sidebar-hover); }
+.status-line { display: block; }
+
+/* Insights: today's takings per branch and what needs the owner */
+.today { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+.takings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--radius); background: #fff; overflow: hidden; }
+.taking { display: grid; gap: 4px; align-content: start; padding: 18px 20px; border-right: 1px solid var(--line); }
+.taking:last-child { border-right: 0; background: var(--soft); }
+.taking-branch { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; font-weight: 600; }
+.taking strong { font-size: 30px; line-height: 1.15; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.taking small { color: var(--muted); font-size: 13px; }
+.attention { display: grid; gap: 10px; align-content: start; padding: 16px 20px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; }
+.attention h3 { margin: 0; font-size: 16px; }
+.attention ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.attention li { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: start; font-size: 14px; line-height: 1.45; }
+.attention li svg { margin-top: 2px; color: var(--saffron-ink); }
+.attention .text-button { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; font-weight: 600; }
+.all-clear { display: flex; gap: 8px; align-items: flex-start; margin: 0; color: var(--green); font-size: 14px; line-height: 1.45; }
+@media (max-width: 1100px) { .today { grid-template-columns: 1fr; } }
+@media (max-width: 640px) {
+  .takings { grid-template-columns: 1fr 1fr; }
+  .taking { border-bottom: 1px solid var(--line); }
+  .taking.total { grid-column: 1 / -1; border-right: 0; border-bottom: 0; }
+  .taking:nth-child(2) { border-right: 0; }
+  .taking strong { font-size: 24px; }
+  .attention li { grid-template-columns: auto 1fr; }
+  .attention .text-button { grid-column: 2; justify-self: start; }
+}
+
+/* ==========================================================================
+   Shop identity (step 2). Taken from the shop's own A5 bill book: bill red for the
+   name and actions, carbon-copy blue for figures, ruled lines, Martel (serif, like the
+   bill's shop name) for the name and money, Mukta for everything else. Both typefaces
+   are by Ek Type (Mumbai/Pune). The one loud element is the red signboard band.
+   ========================================================================== */
+:root {
+  --bill-red: #b42318;
+  --bill-red-dark: #8f1c13;
+  --bill-red-soft: #fdecea;
+  --carbon: #2e3a87;
+  --carbon-soft: #eceefa;
+  --marigold: #c27803;
+  --ledger-ink: #1c1f2a;
+  --ruling: #d9dce3;
+  --navy: var(--bill-red);
+  --navy-hover: var(--bill-red-dark);
+  --navy-soft: var(--bill-red-soft);
+  --focus: var(--carbon);
+  --branch-a: var(--carbon);
+  --branch-b: var(--marigold);
+  --ink: var(--ledger-ink);
+  --line: var(--ruling);
+  --rule: var(--ruling);
+  --page: #f3f4f7;
+  --soft: #f7f8fa;
+  --muted: #4b5262;
+  --radius: 6px;
+  --figure: 'Martel', Georgia, serif;
+  font-family: 'Mukta', system-ui, sans-serif;
+  font-size: 17px;
+}
+body { font-family: 'Mukta', system-ui, sans-serif; }
+:focus-visible { outline: 2px solid var(--carbon); outline-offset: 2px; }
+
+/* Signboard: the shop's red board with its name in white */
+.shop-shell { min-height: 100vh; }
+.signboard { position: sticky; top: 0; z-index: 10; background: #fff; border-bottom: 1px solid var(--ruling); }
+.signboard-inner { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 12px 32px; background: var(--bill-red); color: #fff; border-bottom: 3px solid var(--bill-red-dark); }
+.sign-name { display: flex; align-items: center; gap: 14px; margin-right: auto; padding: 0; border: 0; background: none; color: #fff; text-align: left; cursor: pointer; }
+.sign-name strong { display: block; font-family: var(--figure); font-size: 22px; font-weight: 800; line-height: 1.2; letter-spacing: 0.005em; }
+.sign-name small { display: block; color: #fde2df; font-size: 15px; }
+.sme-badge { flex: none; display: grid; place-items: center; width: 50px; height: 50px; border: 2px solid currentColor; border-radius: 50%; font-family: var(--figure); font-size: 15px; font-weight: 800; letter-spacing: 0.04em; }
+.signboard .sme-badge { color: #fff; background: var(--bill-red-dark); }
+.sign-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; font-size: 15px; }
+.sign-right .who { color: #fde2df; }
+.signboard .sidebar-status { display: inline-flex; align-items: center; gap: 8px; width: auto; min-height: 38px; margin: 0; padding: 4px 14px; border: 1px solid rgb(255 255 255 / 45%); border-radius: 999px; background: rgb(0 0 0 / 12%); color: #fff; font-size: 15px; }
+.signboard .sidebar-status:hover { background: rgb(0 0 0 / 22%); }
+.signboard .sidebar-status.attention-needed { border-color: #fff; background: #fff; color: var(--bill-red-dark); font-weight: 600; }
+.signboard .status-line { display: inline; }
+.signboard .status-line + .status-line::before { content: '; '; }
+.sign-out { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 4px 12px; border: 1px solid rgb(255 255 255 / 45%); border-radius: 6px; background: none; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.sign-out:hover { background: rgb(0 0 0 / 15%); }
+.signboard :focus-visible { outline-color: #fff; }
+
+/* Page tabs under the board */
+.pagebar { display: flex; gap: 4px; padding: 0 24px; overflow-x: auto; }
+.pagebar button { display: inline-flex; align-items: center; gap: 8px; min-height: 50px; padding: 0 14px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--muted); font: inherit; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.pagebar button:hover { color: var(--ledger-ink); }
+.pagebar button[aria-current='page'] { border-bottom-color: var(--bill-red); color: var(--ledger-ink); }
+
+.main { max-width: 1280px; padding: 20px 32px 56px; }
+.page-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-bottom: -4px; color: var(--muted); }
+.page-title p { margin: 0; color: var(--ledger-ink); font-weight: 600; }
+
+/* Headings and figures */
+h1, h2, h3 { letter-spacing: 0; }
+.overview-head h1 { font-family: var(--figure); font-size: 26px; font-weight: 800; }
+.kpi strong, .taking strong, .code-box .big { font-family: var(--figure); font-weight: 800; letter-spacing: 0; color: var(--ledger-ink); }
+.kpi, .chart-card, .panel, .card, .attention, .takings { border-radius: 6px; box-shadow: none; }
+.card th { color: var(--muted); font-size: 14px; letter-spacing: 0; text-transform: none; }
+.kpi-change.up, .kpi > .kpi-change.up { color: #146c43; }
+
+/* Today: the closing tally, written like a bill book */
+.takings { border-top: 3px solid var(--ledger-ink); }
+.taking strong { font-size: 32px; }
+.taking.total { background: var(--carbon-soft); }
+.taking.total strong { color: var(--carbon); }
+.attention { border-top: 3px solid var(--ledger-ink); }
+.attention h3 { font-family: var(--figure); font-size: 18px; font-weight: 800; }
+.attention li svg { color: var(--bill-red); }
+.all-clear { color: #146c43; }
+
+/* Toggles, chips and buttons pick up bill red through --navy; pressed toggles read as carbon ink */
+.segmented button[aria-pressed='true'] { background: var(--ledger-ink); }
+.chip { color: var(--carbon); }
+.chip:hover:not(:disabled) { border-color: var(--carbon); background: var(--carbon-soft); }
+.text-button { color: var(--carbon); }
+.ai-badge { color: var(--carbon); background: var(--carbon-soft); }
+.code-box { border-color: var(--carbon); background: var(--carbon-soft); }
+.code-box .big { color: var(--carbon); }
+
+/* Sign-in: the board colour behind a plain white form */
+.center { background: var(--bill-red); background-image: linear-gradient(var(--bill-red-dark) 0 6px, transparent 6px); }
+.center .card { border-radius: 6px; box-shadow: 0 18px 50px rgb(60 6 2 / 30%); }
+.auth-brand { gap: 12px; }
+.auth-brand .sme-badge { color: var(--bill-red); }
+.auth-brand strong { font-family: var(--figure); font-size: 18px; font-weight: 800; color: var(--bill-red); line-height: 1.25; }
+
+@media (max-width: 760px) {
+  .signboard { position: static; }
+  .signboard-inner { padding: 12px 16px; }
+  .sign-name strong { font-size: 18px; }
+  .sme-badge { width: 42px; height: 42px; font-size: 13px; }
+  .sign-right { width: 100%; justify-content: space-between; }
+  .sign-right .who { display: none; }
+  .pagebar { padding: 0 8px; }
+  .main { padding: 16px 14px 40px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Busy-hours shades in carbon-copy blue */
+:root { --heat-1: #e3e6f6; --heat-2: #b4bbe4; --heat-3: #7d88cc; --heat-4: #4a57a8; --heat-5: #2e3a87; }
+/* Board, tabs and content share one column */
+.signboard-inner, .pagebar { padding-left: max(32px, calc((100% - 1280px) / 2 + 32px)); padding-right: max(32px, calc((100% - 1280px) / 2 + 32px)); }
+.pagebar button:first-child { margin-left: -14px; }
+@media (max-width: 760px) {
+  .signboard-inner { padding: 12px 16px; }
+  .pagebar { padding: 0 8px; }
+  .pagebar button:first-child { margin-left: 0; }
+}
+/* Website version, for support */
+.app-version { margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--ruling); color: var(--muted); font-size: 14px; }

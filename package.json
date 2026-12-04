@@ -1,7 +1,7 @@
 {
   "name": "stockroom-offline-spike",
   "productName": "Stockroom Counter",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "main": "desktop-dist/desktop/main.js",
@@ -63,6 +63,8 @@
     "@anthropic-ai/sdk": "^1.13.0",
     "@fontsource/inter": "^5.3.0",
     "@fontsource/manrope": "^5.3.0",
+    "@fontsource/martel": "^5.3.0",
+    "@fontsource/mukta": "^5.3.0",
     "@nestjs/common": "^12.6.0",
     "@nestjs/core": "^12.6.0",
     "@nestjs/platform-express": "^12.6.0",
@@ -85,6 +87,7 @@
       "desktop-dist/**",
       "app/dist/**",
       "config/shop-profile.json",
+      "build/icon.ico",
       "!**/node_modules/{@nestjs,@anthropic-ai,@fontsource,react,react-dom,lucide-react,rxjs,reflect-metadata,pg,pg-*,pgpass,postgres-*,split2,xtend}/**",
       "!**/node_modules/better-sqlite3-multiple-ciphers/{deps,src,binding.gyp}{,/**}",
       "!**/node_modules/better-sqlite3-multiple-ciphers/prebuilds/{linux,linuxmusl}-*.node"
@@ -100,12 +103,15 @@
           ]
         }
       ],
-      "signAndEditExecutable": false
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": true
     },
     "nsis": {
       "oneClick": true,
       "perMachine": false,
       "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
       "artifactName": "Stockroom-Counter-Setup-${version}.${ext}"
     },
     "mac": {

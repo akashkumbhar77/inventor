@@ -58,7 +58,7 @@ export function BusyHours({ data, branchName }: { data: DemoAnalytics["busyHours
       <Heatmap
         title={t(`Bills per weekday and hour at ${branchName}, last ${weeks} weeks`, `${branchName} येथे वार आणि तासानुसार बिले, मागील ${marathiNumber(weeks)} आठवडे`)}
         rows={Array.from({ length: 7 }, (_, weekday) => weekdayName(weekday, locale, "short"))}
-        columns={data.hours.map(hour => locale === "mr" ? marathiNumber(hour % 12 || 12) : String(hour % 12 || 12))}
+        columns={data.hours.map(hour => locale === "mr" ? marathiNumber(hour % 12 || 12) : clock(hour, "en"))}
         values={data.bills}
         describe={(row, column) => `${slot({ weekday: row, hour: data.hours[column] ?? first })}: ${billsText(data.bills[row]?.[column] ?? 0)}`}
         columnsCaption={t(`Hour of the day, ${clock(first, "en")} to ${clock(closing, "en")}`, `दिवसातील तास, ${clock(first, "mr")} ते ${clock(closing, "mr")}`)}

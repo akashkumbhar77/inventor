@@ -91,6 +91,9 @@ describe('live billing, decided by the server (2026-12-04)', () => {
     const first = getInvoice(database, sell(database, sku).saleId);
     expect(first).toMatchObject({ testBill: false, title: 'Bill' });
     expect(whatsappMessage(first, TEST_SHOP)).not.toMatch(/TEST|Tax Invoice/);
+    // The message names the shop as the brand is written, not in the bill's capitals.
+    expect(whatsappMessage(first, { ...TEST_SHOP, name: 'DEMO SHOP', brandName: 'Demo Shop' })).toMatch(/^\*Demo Shop\*$/m);
+    expect(whatsappMessage(first, { ...TEST_SHOP, name: 'DEMO SHOP' })).toMatch(/^\*DEMO SHOP\*$/m);
     const target = { url, deviceId: 'device-1', secret: enrolled.secret };
     expect(await sync(database, target)).toMatchObject({ state: 'synced', pending: 0 });
     expect((await server.query('SELECT invoice_number, test_bill FROM sale')).rows).toEqual([{ invoice_number: first.invoiceNumber, test_bill: false }]);

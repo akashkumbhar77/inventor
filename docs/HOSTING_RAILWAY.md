@@ -35,6 +35,12 @@ Secrets are set in Railway and never written to the repository. Set them with `r
 
 `TRUST_PROXY=1` makes the server believe Railway's `X-Forwarded-Proto` and `X-Real-IP` headers. Set it only where the server is reachable solely through Railway's edge, never on a server exposed directly.
 
+## Finding versions (for support)
+
+- **Owner website:** the bottom of every page reads "Owner website version 0.1.2, build 1a2b3c4". The number is `version` in `package.json`; the build is the Git commit Railway deployed (`RAILWAY_GIT_COMMIT_SHA`). The sign-in page shows the same.
+- **Server:** the startup log has `server.version` with the same version and commit.
+- **Counters:** the owner's Counters page has an App version column. Each counter reports its version on every sync, so it changes when a laptop is upgraded. A counter on 0.1.1 or older never reports it after connecting, so it shows its version from when it connected.
+
 ## Running the Railway CLI on Windows
 
 `railway config plan` and `railway config apply` fail on Windows with "requires Railway CLI 5.42.1 or newer", even on a newer CLI. The SDK tries to run `railway --version`, which does not work with npm's Windows `railway` shim. Point it at the real executable first (PowerShell):

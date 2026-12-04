@@ -77,7 +77,8 @@ export async function checkConnection(target: SyncTarget, branchId: string, send
   let response: Response;
   try {
     response = await send(new URL('/sync/v1/device', target.url), {
-      headers: { 'x-device-id': target.deviceId, authorization: `Bearer ${target.secret}`, 'x-request-id': requestId }, signal: AbortSignal.timeout(10_000),
+      headers: { 'x-device-id': target.deviceId, authorization: `Bearer ${target.secret}`, 'x-request-id': requestId, ...(target.appVersion ? { 'x-counter-version': target.appVersion } : {}) },
+      signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
     throw new ConnectionCheckError(`Could not reach the server at ${target.url}. Check it is running and this laptop is on the same network.`, requestId, { cause: error });

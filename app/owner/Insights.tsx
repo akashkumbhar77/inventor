@@ -3,18 +3,107 @@ import { Download, Sparkles, TrendingDown, TrendingUp, Minus } from 'lucide-reac
 import { AnswerChart, BusyHours } from '../views/InsightsView.js';
 import { RankedBars, StackedColumnChart } from '../views/Charts.js';
 import { maxSpeechSeconds } from '../../src/demo/speech.js';
-import { ownerApi, type AssistantChart, type BranchReport, type Freshness, type Overview } from './api.js';
+import { AlertTriangle, CheckCircle2, ChevronRight } from 'lucide-react';
+import { ownerApi, type AssistantChart, type BranchReport, type Counter, type Freshness, type Issue, type Overview, type Product } from './api.js';
+import type { Tab } from './main.js';
+import { counterProblem } from './status.js';
 import { overviewCsv } from './report-export.js';
 
 type Branch = 'branch-a' | 'branch-b';
 const NAMES: Record<Branch, string> = { 'branch-a': 'Branch A', 'branch-b': 'Branch B' };
 const PERIODS = [['today', 'Today'], ['last_7_days', 'Last 7 days'], ['last_30_days', 'Last 30 days']] as const;
 const rupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
-const change = (now: number, before: number) => (before === 0 ? (now === 0 ? 'no change' : 'new') : `${now >= before ? '+' : ''}${Math.round(((now - before) / before) * 100)}% vs before`);
+/** What each period is compared with (the report compares like with like: today so far vs yesterday up to now). */
+const COMPARED: Record<(typeof PERIODS)[number][0], string> = { today: 'vs yesterday at this time', last_7_days: 'vs the 7 days before', last_30_days: 'vs the 30 days before' };
+const changeText = (now: number, before: number, against: string) => (before === 0 ? (now === 0 ? `same as ${against.replace(/^vs /, '')}` : `none ${against.replace(/^vs /, '')}`) : `${now >= before ? '+' : ''}${Math.round(((now - before) / before) * 100)}% ${against}`);
 const direction = (now: number, before: number) => (now === before ? 'flat' : now > before ? 'up' : 'down');
-const BRANCH_COLOURS: Record<Branch, string> = { 'branch-a': '#4f46e5', 'branch-b': '#d97706' };
+/** Carbon-copy blue and marigold; red is kept for the brand and for losses, never for a branch. */
+const BRANCH_COLOURS: Record<Branch, string> = { 'branch-a': '#2e3a87', 'branch-b': '#c27803' };
 const SUGGESTIONS = ["What were today's sales?", 'Which products are running low?', 'Compare the two branches this week'];
 const minutesSince = (iso: string | null) => (iso ? (Date.now() - Date.parse(iso)) / 60_000 : Infinity);
+/** The same product sold at both branches is one line unless the owner has linked it; combine by name for the ranking. */
+function combineByName(rows: Overview['topProducts']) {
+  const byName = new Map<string, { name: string; units: number; revenuePaise: number }>();
+  for (const row of rows) {
+    const key = row.name.trim().toLowerCase();
+    const item = byName.get(key) ?? { name: row.name, units: 0, revenuePaise: 0 };
+    item.units += row.units;
+    item.revenuePaise += row.revenuePaise;
+    byName.set(key, item);
+  }
+  return [...byName.values()].sort((a, b) => b.revenuePaise - a.revenuePaise);
+}
+
+type Attention = { key: string; text: string; tab: Tab; action: string };
+/** Things the owner should look at, from the counters, open issues and stock (out of stock = low stock; no reorder levels yet). */
+function attentionItems(counters: Counter[], issues: Issue[], products: Record<Branch, Product[]>): Attention[] {
+  const items: Attention[] = [];
+  for (const branch of ['branch-a', 'branch-b'] as const) {
+    const problem = counterProblem(counters, branch, NAMES[branch]);
+    if (problem) items.push({ key: `counter-${branch}`, text: problem, tab: 'counters', action: 'Check the counter' });
+  }
+  if (issues.length) items.push({ key: 'issues', text: `${issues.length} sync issue${issues.length === 1 ? '' : 's'} to resolve`, tab: 'issues', action: 'Review issues' });
+  for (const branch of ['branch-a', 'branch-b'] as const) {
+    const out = products[branch].filter(product => product.stock <= 0);
+    if (out.length) {
+      const names = out.slice(0, 3).map(product => product.name).join(', ');
+      items.push({ key: `stock-${branch}`, text: `${NAMES[branch]}: ${out.length} product${out.length === 1 ? '' : 's'} out of stock (${names}${out.length > 3 ? ', …' : ''})`, tab: 'products', action: 'See stock' });
+    }
+  }
+  return items;
+}
+
+/** Today's takings per branch, side by side, and what needs the owner. Always today, whatever the toggles below show. */
+function Today({ onError, onNavigate }: { onError: (error: Error) => void; onNavigate: (tab: Tab) => void }) {
+  const [today, setToday] = useState<Overview | null>(null);
+  const [attention, setAttention] = useState<Attention[] | null>(null);
+  useEffect(() => {
+    let active = true;
+    ownerApi.overview('both', 'today').then(value => { if (active) setToday(value); }, onError);
+    Promise.all([ownerApi.counters(true), ownerApi.issues(true), ownerApi.products('branch-a', true), ownerApi.products('branch-b', true)])
+      .then(([counters, issues, a, b]) => { if (active) setAttention(attentionItems(counters, issues, { 'branch-a': a, 'branch-b': b })); }, onError);
+    return () => { active = false; };
+  }, [onError]);
+  const sync = (branch: Branch) => today?.freshness.find(item => item.branchId === branch)?.lastSync ?? null;
+  return (
+    <section className="today" aria-labelledby="today-heading">
+      <h2 id="today-heading" className="sr-only">Today</h2>
+      <div className="takings">
+        {(['branch-a', 'branch-b'] as const).map(branch => {
+          const totals = today?.byBranch.find(item => item.branch === branch);
+          return (
+            <div key={branch} className={`taking ${branch}`}>
+              <span className="taking-branch"><span className={`branch-dot ${branch}`} aria-hidden="true" /> {NAMES[branch]} today</span>
+              <strong>{today ? rupees(totals?.totalPaise ?? 0) : '…'}</strong>
+              <small>{today ? `${totals?.bills ?? 0} bill${totals?.bills === 1 ? '' : 's'} · ${ago(sync(branch))}` : 'Loading…'}</small>
+            </div>
+          );
+        })}
+        <div className="taking total">
+          <span className="taking-branch">Both branches today</span>
+          <strong>{today ? rupees(today.current.totalPaise) : '…'}</strong>
+          <small>{today ? changeText(today.current.totalPaise, today.previous.totalPaise, COMPARED.today) : 'Loading…'}</small>
+        </div>
+      </div>
+      <div className="attention" aria-live="polite">
+        <h3>Needs you</h3>
+        {attention === null ? <p className="hint">Checking counters, stock and sync…</p> : attention.length === 0 ? (
+          <p className="all-clear"><CheckCircle2 size={18} aria-hidden="true" /> Nothing needs you right now. Both counters are in touch and nothing is out of stock.</p>
+        ) : (
+          <ul>
+            {attention.map(item => (
+              <li key={item.key}>
+                <AlertTriangle size={16} aria-hidden="true" />
+                <span>{item.text}</span>
+                <button type="button" className="text-button" onClick={() => onNavigate(item.tab)}>{item.action} <ChevronRight size={14} aria-hidden="true" /></button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
 const ago = (iso: string | null) => {
   if (!iso) return 'no counter connected';
   const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
@@ -35,7 +124,7 @@ function Freshness({ freshness, includesTestBills }: { freshness: Freshness[]; i
 type Turn = { role: 'user' | 'assistant'; text: string; chart?: AssistantChart | null };
 
 /** Sales, busy hours and a question box over the counters' synced data (step 5b). */
-export function Insights({ onError }: { onError: (error: Error) => void }) {
+export function Insights({ onError, onNavigate }: { onError: (error: Error) => void; onNavigate: (tab: Tab) => void }) {
   const [scope, setScope] = useState<'both' | Branch>('both');
   const [period, setPeriod] = useState<(typeof PERIODS)[number][0]>('today');
   const [branch, setBranch] = useState<Branch>('branch-a');
@@ -145,19 +234,19 @@ export function Insights({ onError }: { onError: (error: Error) => void }) {
 
   const periodLabel = PERIODS.find(([value]) => value === period)![1];
   const scopeLabel = scope === 'both' ? 'Both branches' : NAMES[scope];
-  const today = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
   const Trend = ({ now, before }: { now: number; before: number }) => {
     const dir = direction(now, before);
     const Icon = dir === 'up' ? TrendingUp : dir === 'down' ? TrendingDown : Minus;
-    return <small className={`kpi-change ${dir}`}><Icon size={14} aria-hidden="true" /> {change(now, before)}</small>;
+    return <small className={`kpi-change ${dir}`}><Icon size={14} aria-hidden="true" /> {changeText(now, before, COMPARED[period])}</small>;
   };
 
   return (
     <>
+      <Today onError={onError} onNavigate={onNavigate} />
       <div className="overview-head">
         <div>
-          <p>{today} · {scopeLabel}</p>
           <h1 id="insights-heading">Sales overview</h1>
+          <p>{scopeLabel}, {periodLabel.toLowerCase()}</p>
         </div>
         <div className="overview-controls">
           <div className="segmented" role="group" aria-label="Branches">
@@ -198,7 +287,7 @@ export function Insights({ onError }: { onError: (error: Error) => void }) {
             <div className="chart-card">
               <h3>Top products · {periodLabel}</h3>
               {overview.topProducts.length === 0 ? <p className="empty">No sales in this period yet.</p> : (
-                <RankedBars title="Top products by sales" format={value => rupees(value)} rows={overview.topProducts.map(item => ({ label: item.name, value: item.revenuePaise, detail: `${item.name}: ${item.units} sold` }))} />
+                <RankedBars title="Top products by sales" format={value => rupees(value)} rows={combineByName(overview.topProducts).slice(0, 5).map(item => ({ label: item.name, value: item.revenuePaise, detail: `${item.name}: ${item.units} sold` }))} />
               )}
             </div>
             <div className="chart-card">

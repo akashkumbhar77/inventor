@@ -11,7 +11,7 @@ export type { CsvPreview } from '../../src/counter/catalog-csv.js';
 
 export type { CatalogItem, InvoiceView, RecentBill, ShopProfile };
 export type SaleInput = Omit<SaleRequest, 'branchId'>;
-export type CounterShop = ShopProfile & { testMode: boolean; emailEnabled: boolean; provisioned: boolean; branchId: 'branch-a' | 'branch-b' | null };
+export type CounterShop = ShopProfile & { appVersion: string; testMode: boolean; emailEnabled: boolean; provisioned: boolean; branchId: 'branch-a' | 'branch-b' | null };
 export interface Capabilities {
   canManageStock: boolean;
   canReceiveSpot: boolean;

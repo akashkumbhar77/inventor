@@ -91,6 +91,7 @@ const billEmail = alertSettings.BREVOAPIKEY && alertSettings.BREVO_SENDER_EMAIL
 logger.log('bill_email.setup', { enabled: billEmail !== null });
 const application = await createSyncServer({ db, logger, alerts, ownerKey, assistantProvider, speech, billEmail, trustProxy, publicUrl, billing });
 logger.log('billing.mode', { live: billing.live, taxInvoice: billing.taxInvoice });
+logger.log('server.version', { version: process.env.npm_package_version ?? null, commit: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) ?? null });
 if (trustProxy) logger.log('proxy.trusted', { headers: ['x-forwarded-proto', 'x-real-ip'] });
 await application.listen(port, host);
 logger.log('startup.listening', { url: await application.getUrl() });

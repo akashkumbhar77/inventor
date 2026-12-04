@@ -86,6 +86,7 @@ try {
   await page.getByRole('searchbox', { name: 'Search products' }).fill('cable');
   await page.getByRole('button', { name: 'Add Demo USB-C cable 1 m' }).click();
   await page.getByRole('button', { name: 'One more Demo USB-C cable 1 m' }).click();
+  await page.getByRole('button', { name: 'Discount' }).click();
   await page.getByRole('textbox', { name: 'Discount on Demo USB-C cable 1 m' }).fill('18');
   assert.equal(await page.getByTestId('net-amount').innerText(), '₹684.40'); // (2 × ₹299 − ₹18) + 18% GST
 
@@ -160,6 +161,7 @@ try {
   await page.getByRole('button', { name: 'One more Demo screen guard' }).waitFor();
 
   await page.getByRole('button', { name: 'Stock', exact: true }).click();
+  await page.getByRole('tab', { name: /^Add product/ }).click();
   // A scan into the price box fills the barcode instead and never saves the form.
   const form = page.getByRole('form', { name: 'Add product' });
   await form.getByRole('textbox', { name: 'Product name' }).fill('Demo half-filled');
@@ -170,6 +172,7 @@ try {
   await form.getByRole('textbox', { name: 'Box barcode (optional – scan it)' }).fill('');
   await fillProduct(page, 'Demo tempered glass', '149', '7007', '');
   await page.getByText('Product A-000002 added.').waitFor();
+  await page.getByRole('tab', { name: /^Receive stock/ }).click();
   await page.getByRole('searchbox', { name: 'Find product to receive' }).fill('tempered');
   await page.keyboard.press('Enter');
   await page.getByRole('textbox', { name: 'Quantity of Demo tempered glass' }).fill('4');
@@ -194,9 +197,11 @@ try {
   await page.getByRole('button', { name: 'Receive stock' }).click();
   await page.getByText('Stock received: 1 × Demo smartphone 128 GB.').waitFor();
   // Seed ₹51,600 − 2 cables sold (₹240) + screen guard 3 × ₹80 + tempered glass 4 × ₹60 + phone ₹10,500.
+  await page.getByRole('tab', { name: /^Stock value/ }).click();
   await page.getByTestId('stock-value-total').filter({ hasText: '₹62,340' }).waitFor();
 
   // Edit product: change the screen guard's price while a bill containing it is open on Billing.
+  await page.getByRole('tab', { name: /^Edit product/ }).click();
   const editPanel = page.getByRole('region', { name: 'Edit product' });
   await editPanel.getByRole('searchbox', { name: 'Find product to edit' }).fill('screen guard');
   await page.keyboard.press('Enter');
@@ -205,7 +210,7 @@ try {
   await page.getByText('Demo screen guard saved.', { exact: false }).waitFor();
 
   // Test scanner: a GS1 2D code is read as the product; a slow scanner ending with Tab gets setup advice.
-  await page.getByRole('button', { name: 'Test scanner' }).click();
+  await page.getByRole('tab', { name: /^Test scanner/ }).click();
   await scan(page, ']d2010200000100002117271231');
   await page.getByTestId('scan-result').filter({ hasText: 'Product: Demo USB-C cable 1 m' }).waitFor();
   await page.keyboard.type('2000001000038', { delay: 100 });
@@ -220,7 +225,8 @@ try {
   assert.deepEqual(await page.evaluate(() => window.counter!.completeSale({ checkoutId: 'stale', lines: [{ sku: 'A-000001', quantity: 1, priceVersion: 1 }], payment: { method: 'upi' } })),
     { ok: false, error: 'The price of Demo screen guard has changed; check the bill' });
   await page.getByRole('searchbox', { name: 'Search products' }).fill('tempered');
-  await page.getByText('A-000002 · ₹149 + 18% GST · 4 in stock').waitFor();
+  // Tiles show the price with GST (₹149 + 18%) and the stock.
+  await page.getByRole('button', { name: 'Add Demo tempered glass' }).filter({ hasText: '₹175.82' }).filter({ hasText: '4 in stock' }).waitFor();
 
   // Sell that exact phone by scanning its second IMEI; the bill prints both IMEIs.
   await page.getByRole('heading', { name: 'Current bill' }).click();
@@ -246,8 +252,10 @@ try {
   await page.getByRole('button', { name: 'Demo Owner' }).click();
   await page.keyboard.type('246810', { delay: 60 });
   await page.getByRole('button', { name: 'Stock', exact: true }).click();
-  await page.getByRole('heading', { name: 'Correct stock' }).waitFor();
+  await page.getByRole('tab', { name: /^Stock value/ }).click();
   await page.getByRole('heading', { name: /Stock value/ }).waitFor();
+  await page.getByRole('tab', { name: /^Correct stock/ }).click();
+  await page.getByRole('heading', { name: 'Correct stock' }).waitFor();
   const stockValueResult = await page.evaluate(() => window.counter!.stockValue()) as { ok: boolean };
   assert.equal(stockValueResult.ok, true);
   assert.deepEqual(await page.evaluate(() => window.counter!.syncNow()), { ok: true, value: undefined }); // any signed-in role may retry sync

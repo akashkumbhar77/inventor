@@ -247,7 +247,8 @@ export function StackedColumnChart({ title, points, series, format, axis = compa
 }
 
 // One hue, light to dark (the app's indigo); the lightest step means "few", empty cells stay blank.
-const heatSteps = ["#e0e7ff", "#a5b4fc", "#818cf8", "#6366f1", "#4338ca"];
+/** Pages can restyle the shades with --heat-1 … --heat-5; the demo keeps these defaults. */
+const heatSteps = ["var(--heat-1, #e0e7ff)", "var(--heat-2, #a5b4fc)", "var(--heat-3, #818cf8)", "var(--heat-4, #6366f1)", "var(--heat-5, #4338ca)"];
 
 /** Rows × columns of counts as a shaded table, e.g. bills per weekday and hour. */
 export function Heatmap({ title, rows, columns, values, describe, columnsCaption }: {
