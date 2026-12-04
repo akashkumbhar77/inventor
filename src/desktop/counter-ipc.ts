@@ -31,6 +31,7 @@ const phoneUnit = z.object({ imei, imei2: imei.optional() }).strict();
 const shopSchema = z.object({
   name: z.string().min(1), tagline: z.string(), address: z.string().min(1), phone: z.string().min(1),
   proprietor: z.string(), gstin: z.string().regex(/^[0-9A-Z]{15}$/), terms: z.array(z.string()),
+  blessings: z.array(z.string()).max(2).optional(), logoText: z.string().max(4).optional(), returnPolicy: z.string().optional(),
 }).strict();
 
 // Strict schemas: any extra field (price, total, branch, user) is rejected rather than silently dropped.
@@ -271,7 +272,7 @@ export function registerCounter(): () => void {
     const target = syncTarget();
     if (!target) throw new Error('Connect this counter to the server to email bills');
     // The PDF is the bill screen as printed (print CSS hides the controls); the email text comes from the stored bill.
-    const pdf = await event.sender.printToPDF({ pageSize: 'A4', printBackground: true });
+    const pdf = await event.sender.printToPDF({ pageSize: 'A5', printBackground: true, preferCSSPageSize: true }); // the bill's own @page: A5, 6 mm margins
     await session.emailBill(input.saleId, input.email, message => emailBillViaServer(target, { ...message, pdf, senderName: shop.name }));
   });
 
