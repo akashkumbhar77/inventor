@@ -25,13 +25,16 @@ export default defineRailway(() => {
       // Listen on all interfaces (IPv4 and IPv6) on Railway's PORT; TLS ends at Railway's edge.
       SYNC_HOST: "::",
       TRUST_PROXY: "1",
-      // AI features stay off unless the owner approves them (BUSINESS_DECISIONS: ENABLE_AI_FEATURES=false by default).
-      ENABLE_AI_FEATURES: "false",
+      // Owner assistant turned on by the requester on 2026-12-04 (BUSINESS_DECISIONS §7). "false" turns it off again.
+      ENABLE_AI_FEATURES: "true",
       // Secrets are set in Railway (dashboard or `railway variables`), never in this file. preserve() keeps their values.
       OWNER_TOTP_KEY: preserve(),
       BREVOAPIKEY: preserve(),
       BREVO_SENDER_EMAIL: preserve(),
       OWNER_ALERT_EMAIL: preserve(),
+      // Owner assistant (only used when ENABLE_AI_FEATURES is "true") and voice (Sarvam; on whenever its key is set).
+      OPENROUTER_API_KEY: preserve(),
+      SARVAM_API_KEY: preserve(),
     },
   });
 
