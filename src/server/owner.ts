@@ -150,7 +150,6 @@ export class EnrolmentError extends Error {
   }
 }
 
-/** A counter trades an enrolment code for its device secret. The code is claimed atomically, so it works exactly once. */
 /**
  * A counter trades the owner's one-time code for its device secret. The code is claimed atomically, so it works exactly once.
  * - New counter (connect-first): omits `branchId`; the code decides its branch.
@@ -158,11 +157,15 @@ export class EnrolmentError extends Error {
  *   more of its changes than it does (`localLastSequence` behind), which means it was restored from a backup (D3), or the
  *   owner revoked it. Then the counter must re-register as a replacement.
  * - Replacement (`replaces`): a new identity on the same branch; the old one is revoked in the same transaction.
- * A refused attempt rolls back, so the code can still be used for the replacement.
+ * One active counter per branch: it is the single writer of the branch's stock and numbering. A new counter on a branch
+ * that still has an active one is refused until the owner revokes the old one (a laptop replaced after a failure).
+ * Every success returns the branch's numbering floors, so a new counter continues the branch's invoice and product
+ * numbers instead of starting again at 1.
+ * A refused attempt rolls back, so the code can still be used.
  */
 export async function enrolDevice(db: SyncDatabase, input: {
   deviceId: string; branchId?: string; code: string; appVersion: string; now: Date; localLastSequence?: number; replaces?: string;
-}): Promise<{ secret: string; rekeyed: boolean; branchId: string; replaced: string | null }> {
+}): Promise<{ secret: string; rekeyed: boolean; branchId: string; replaced: string | null } & NumberFloors> {
   return db.transaction(async tx => {
     const [code] = (await tx.query<{ branch_id: string }>(`UPDATE enrolment_code SET used_at = $2, used_by_device = $3
       WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2 RETURNING branch_id`, [sha256(normaliseCode(input.code)), input.now, input.deviceId])).rows;
@@ -180,8 +183,14 @@ export async function enrolDevice(db: SyncDatabase, input: {
     }
     const [existing] = (await tx.query<{ branch_id: string; revoked_at: Date | null; last_sequence: number }>('SELECT branch_id, revoked_at, last_sequence FROM device WHERE id = $1 FOR UPDATE', [input.deviceId])).rows;
     if (!existing) {
+      // Serialises new counters per branch, so two laptops connecting at once cannot both become the branch's counter.
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`enrol:${branchId}`]);
+      const [active] = (await tx.query<{ id: string }>('SELECT id FROM device WHERE branch_id = $1 AND revoked_at IS NULL LIMIT 1', [branchId])).rows;
+      if (active) {
+        throw new EnrolmentError('branch_has_counter', `This branch already has a connected counter (${active.id}). If this laptop replaces it, revoke the old counter on the Counters page in the owner app, then connect again with the same code.`);
+      }
       await tx.query('INSERT INTO device (id, branch_id, secret_hash, app_version, last_seen_at) VALUES ($1, $2, $3, $4, $5)', [input.deviceId, branchId, hashDeviceSecret(secret), input.appVersion, input.now]);
-      return { secret, rekeyed: false, branchId, replaced: input.replaces ?? null };
+      return { secret, rekeyed: false, branchId, replaced: input.replaces ?? null, ...await numberFloors(tx, branchId) };
     }
     if (existing.revoked_at !== null) throw new EnrolmentError('revoked', 'This counter was revoked in the owner app. It will be registered again as a replacement.');
     if (existing.branch_id !== branchId) throw new EnrolmentError('wrong_branch', `This counter is registered to ${existing.branch_id}.`);
@@ -190,19 +199,30 @@ export async function enrolDevice(db: SyncDatabase, input: {
     }
     // Reconnecting an existing counter (unreadable stored key, new Windows account), or retrying a replacement: new secret, same identity and sequence.
     await tx.query('UPDATE device SET secret_hash = $2, app_version = $3, last_seen_at = $4 WHERE id = $1', [input.deviceId, hashDeviceSecret(secret), input.appVersion, input.now]);
-    return { secret, rekeyed: true, branchId, replaced: input.replaces ?? null };
+    return { secret, rekeyed: true, branchId, replaced: input.replaces ?? null, ...await numberFloors(tx, branchId) };
   });
 }
 
+/** Highest invoice number per series ("A/2026-27") and product number per prefix ("A") the server holds for a branch. */
+export interface NumberFloors {
+  invoiceFloors: Record<string, number>;
+  skuFloors: Record<string, number>;
+}
+
+async function numberFloors(tx: SqlRunner, branchId: string): Promise<NumberFloors> {
+  const invoiceFloors = Object.fromEntries((await tx.query<{ series: string; n: number }>(`SELECT regexp_replace(invoice_number, '/[0-9]+$', '') AS series,
+    MAX((regexp_match(invoice_number, '/([0-9]+)$'))[1]::int) AS n FROM sale WHERE branch_id = $1 AND invoice_number ~ '/[0-9]+$' GROUP BY 1`, [branchId])).rows.map(row => [row.series, row.n]));
+  const skuFloors = Object.fromEntries((await tx.query<{ prefix: string; n: number }>(`SELECT split_part(sku, '-', 1) AS prefix, MAX(split_part(sku, '-', 2)::int) AS n
+    FROM product WHERE branch_id = $1 AND sku ~ '^[A-Z0-9]{1,2}-[0-9]+$' GROUP BY 1`, [branchId])).rows.map(row => [row.prefix, row.n]));
+  return { invoiceFloors, skuFloors };
+}
+
 /** What a replacement counter needs to carry on safely after a restore (D3). */
-export interface Reconciliation {
+export interface Reconciliation extends NumberFloors {
   /** Pending changes the server already has from the old identity: the counter marks them sent. */
   known: string[];
   /** The replacement's server cursor: its remaining changes continue from here with their existing numbers. */
   startAfter: number;
-  /** Highest invoice number per series ("A/2026-27") and product number per prefix ("A") the server holds for the branch. */
-  invoiceFloors: Record<string, number>;
-  skuFloors: Record<string, number>;
   /** Changes the old identity sent after the backup, which the restored counter no longer has. */
   lost: Record<string, number>;
 }
@@ -243,11 +263,7 @@ export async function reconcileReplacement(db: SyncDatabase, input: {
         WHERE NOT EXISTS (SELECT 1 FROM sync_issue WHERE device_id = $1 AND cause = 'restore_lost_changes' AND operation_id = $2)`,
       [input.replaces, `restore:${input.deviceId}`, detail, JSON.stringify({ lost, replacement: input.deviceId }), input.now]);
     }
-    const invoiceFloors = Object.fromEntries((await tx.query<{ series: string; n: number }>(`SELECT regexp_replace(invoice_number, '/[0-9]+$', '') AS series,
-      MAX((regexp_match(invoice_number, '/([0-9]+)$'))[1]::int) AS n FROM sale WHERE branch_id = $1 AND invoice_number ~ '/[0-9]+$' GROUP BY 1`, [device.branch_id])).rows.map(row => [row.series, row.n]));
-    const skuFloors = Object.fromEntries((await tx.query<{ prefix: string; n: number }>(`SELECT split_part(sku, '-', 1) AS prefix, MAX(split_part(sku, '-', 2)::int) AS n
-      FROM product WHERE branch_id = $1 AND sku ~ '^[A-Z0-9]{1,2}-[0-9]+$' GROUP BY 1`, [device.branch_id])).rows.map(row => [row.prefix, row.n]));
-    return { known: [...known], startAfter, invoiceFloors, skuFloors, lost };
+    return { known: [...known], startAfter, ...await numberFloors(tx, device.branch_id), lost };
   });
 }
 

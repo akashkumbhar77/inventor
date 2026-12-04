@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { SyncTarget } from './sync-client.js';
+import { numberFloorsSchema, type NumberFloors } from './number-floors.js';
 
 /** Plain HTTP is allowed only to this machine or the shop's own network, and only in test mode. */
 function isLocalHost(hostname: string): boolean {
@@ -33,8 +34,11 @@ export function parseServerAddress(address: string, testMode: boolean): string {
   throw new Error(testMode ? 'Use https://, or http:// only to this computer or the shop network.' : 'The server address must start with https://.');
 }
 
-/** Trades the owner's one-time connection code for this counter's device secret. A new counter omits `branchId`: the code decides it. */
-export async function enrolCounter(input: { url: string; deviceId: string; branchId?: string; code: string; appVersion: string; localLastSequence?: number; replaces?: string }, send: typeof fetch = fetch): Promise<{ secret: string; branchId: string }> {
+/**
+ * Trades the owner's one-time connection code for this counter's device secret. A new counter omits `branchId`: the code
+ * decides it. Also returns the branch's numbering floors (empty from a server that predates them).
+ */
+export async function enrolCounter(input: { url: string; deviceId: string; branchId?: string; code: string; appVersion: string; localLastSequence?: number; replaces?: string }, send: typeof fetch = fetch): Promise<{ secret: string; branchId: string; floors: NumberFloors }> {
   const requestId = randomUUID();
   let response: Response;
   try {
@@ -52,7 +56,11 @@ export async function enrolCounter(input: { url: string; deviceId: string; branc
     throw new ConnectionCheckError(`${typeof body.message === 'string' ? body.message : `The server refused the code (HTTP ${response.status}).`} (ref ${requestId.slice(0, 8)})`,
       requestId, undefined, typeof body.code === 'string' ? body.code : null);
   }
-  return { secret: body.secret, branchId: body.branchId };
+  const floors = numberFloorsSchema.safeParse(body);
+  if (!floors.success && ('invoiceFloors' in body || 'skuFloors' in body)) {
+    throw new ConnectionCheckError(`The server sent numbering this counter cannot read. Nothing was changed; contact support (ref ${requestId.slice(0, 8)}).`, requestId);
+  }
+  return { secret: body.secret, branchId: body.branchId, floors: floors.success ? floors.data : { invoiceFloors: {}, skuFloors: {} } };
 }
 
 export class ConnectionCheckError extends Error {

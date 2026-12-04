@@ -86,6 +86,8 @@ This follows [database design](DATABASE_DESIGN.md). Prisma models and migrations
 2. On the counter, the owner enters the code. The counter sends its existing `deviceId`, branch code and app version. The server binds that device ID to the branch and returns a random **device secret**.
 3. The counter stores the secret with Electron `safeStorage` (Windows DPAPI), never in SQLite or `.env`. All sync calls carry it over TLS. The owner can revoke a device on the server; a revoked device gets `401` and stops syncing. It keeps billing offline until its sign-in expires (24 h policy).
 
+4. **One active counter per branch** (2026-12-04). It is the single writer of the branch's stock and numbering, so the server refuses a brand-new counter on a branch that still has an active one (`ENROL_BRANCH_HAS_COUNTER`, 409). The code stays unused: the owner revokes the old counter and the new laptop connects with the same code. Every successful connection returns the branch's highest invoice number per series and product number per prefix. The counter raises its own numbering to at least those (never lowers it), so a laptop that replaces a failed one continues `A/2026-27/0043` instead of reissuing `0001`. Found by the staging end-to-end check, where a second fresh counter reused the branch's numbers and the server flagged every change.
+
 This replaces first-run setup for new counters. **Existing test counters** enrol with the same flow and keep their device ID (D4).
 
 ### 4.2 Push: counter → server

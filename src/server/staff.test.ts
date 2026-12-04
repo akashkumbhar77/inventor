@@ -106,10 +106,11 @@ describe('staff download feed', () => {
 describe('connect-first enrolment', () => {
   it('lets a new counter take its branch from the code', async () => {
     const { code } = await createEnrolmentCode(db, { branchId: 'branch-b', ownerId: '00000000-0000-0000-0000-000000000001', now: NOW });
+    await db.query("UPDATE device SET revoked_at = $1 WHERE id = 'device-b'", [NOW]); // one active counter per branch: this laptop replaces it
 
     const response = await fetch(`${baseUrl}/sync/v1/enrol`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceId: 'new-counter', enrolmentCode: code, appVersion: '0.1.0' }) });
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ secret: expect.any(String), branchId: 'branch-b' });
+    expect(await response.json()).toEqual({ secret: expect.any(String), branchId: 'branch-b', invoiceFloors: {}, skuFloors: {} });
   });
 });

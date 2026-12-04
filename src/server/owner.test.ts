@@ -261,6 +261,39 @@ describe('counters, enrolment codes and issues', () => {
     expect(revoked.body.code).toBe('ENROL_REVOKED');
   });
 
+  it('keeps one active counter per branch: a new laptop connects only after the old counter is revoked, and continues its numbering', async () => {
+    const cookie = `stockroom_owner=${await signIn(await setUpOwner())}`;
+    const code = async (branchId = 'branch-a') => (await call('POST', '/api/owner/enrolment-codes', { branchId }, { cookie })).body.code as string;
+    const enrolNew = (deviceId: string, enrolmentCode: string) => call('POST', '/sync/v1/enrol', { deviceId, enrolmentCode, appVersion: '0.1.0' });
+
+    const first = await enrolNew('device-a1', await code());
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ invoiceFloors: {}, skuFloors: {} });
+    // The first counter has issued numbers by the time its laptop fails.
+    await db.query(`INSERT INTO product (branch_id, sku, name, price_paise, gst_rate_bp, hsn_code, price_version, serial_tracked, imeis_per_unit, created_at, updated_at)
+      VALUES ('branch-a', 'A-000007', 'Demo cable', 29900, 1800, '8544', 1, false, null, $1, $1)`, [new Date(clock)]);
+    for (const [id, invoice] of [['sale-1', 'A/2026-27/0041'], ['sale-2', 'A/2026-27/0042'], ['sale-3', 'A/2025-26/0900']]) {
+      await db.query(`INSERT INTO sale (id, operation_id, branch_id, device_id, user_id, checkout_id, invoice_number, total_paise, payment_method, tendered_paise, change_paise, test_bill, created_at)
+        VALUES ($1, $2, 'branch-a', 'device-a1', 'owner-1', $1, $3, 29900, 'upi', NULL, 0, true, $4)`, [id, `op-${id}`, invoice, new Date(clock)]);
+    }
+
+    const replacementCode = await code();
+    const refused = await enrolNew('device-a2', replacementCode);
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('ENROL_BRANCH_HAS_COUNTER');
+    expect(refused.body.message).toContain('revoke the old counter');
+    expect((await db.query("SELECT 1 FROM device WHERE id = 'device-a2'")).rows).toEqual([]);
+    // Another branch is unaffected.
+    expect((await enrolNew('device-b1', await code('branch-b'))).status).toBe(200);
+
+    expect((await call('POST', '/api/owner/counters/device-a1/revoke', {}, { cookie })).status).toBe(204);
+    const replaced = await enrolNew('device-a2', replacementCode); // the refused attempt left the code unused
+    expect(replaced.status).toBe(200);
+    expect(replaced.body).toMatchObject({ branchId: 'branch-a', invoiceFloors: { 'A/2026-27': 42, 'A/2025-26': 900 }, skuFloors: { A: 7 } });
+    // A refusal is not a wrong guess, so it does not count towards the lockout.
+    expect(logs.some(line => line.includes('enrolment.failed') && line.includes('branch_has_counter'))).toBe(true);
+  });
+
   it('lets exactly one of two counters use the same code at once, and expires codes after 15 minutes', async () => {
     const cookie = `stockroom_owner=${await signIn(await setUpOwner())}`;
     const code = (await call('POST', '/api/owner/enrolment-codes', { branchId: 'branch-a' }, { cookie })).body.code as string;
