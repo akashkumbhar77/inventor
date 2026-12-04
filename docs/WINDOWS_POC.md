@@ -52,6 +52,11 @@ Data lives in `%APPDATA%\Stockroom Counter\counter.db`, encrypted; its key is in
 
 While the counter is in test mode, sign-in does not expire after 24 hours (decided 2026-11-29, see business decisions §7). PINs and the 5-attempt lockout still apply, but without the daily expiry someone with the laptop can keep guessing PINs over many days, so keep test laptops with staff and use a PIN that is not easy to guess.
 
+**If a branch laptop fails and a new one replaces it:**
+1. In the owner app, on **Counters**, revoke the failed counter. A branch can have only one connected counter; the new laptop is refused until the old one is revoked.
+2. Make a connection code for that branch, install the app on the new laptop and connect it. It continues the branch's invoice and product numbers from the server.
+3. If the failed laptop billed while offline before it failed, those bills never reached the server, and the new laptop can issue the same numbers again. Note the failed laptop's last printed invoice number and check it against the owner app.
+
 ## 4. Proof-of-concept checks (step 4)
 
 Do these on **both** laptops and write down what you measure. Pass limits are agreed with the owner afterwards (TECH_STACK §5); do not treat these numbers as targets.

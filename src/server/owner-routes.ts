@@ -480,7 +480,7 @@ export function ownerControllers(options: {
         });
         failures.delete(address);
         logger.log('enrolment.completed', { requestId: request.requestId, deviceId: input.deviceId, branchId: result.branchId, appVersion: input.appVersion, rekeyed: result.rekeyed, replaced: result.replaced });
-        return { secret: result.secret, branchId: result.branchId };
+        return { secret: result.secret, branchId: result.branchId, invoiceFloors: result.invoiceFloors, skuFloors: result.skuFloors };
       } catch (error) {
         if (!(error instanceof EnrolmentError)) throw error;
         if (error.reason === 'invalid_code') {
@@ -488,7 +488,7 @@ export function ownerControllers(options: {
           failures.set(address, { count: (current && current.until > Date.now() ? current.count : 0) + 1, until: Date.now() + 15 * 60_000 });
         }
         logger.warn('enrolment.failed', { requestId: request.requestId, deviceId: input.deviceId, branchId: input.branchId, reason: error.reason, remoteAddress: address });
-        throw new HttpException({ code: `ENROL_${error.reason.toUpperCase()}`, message: error.message, requestId: request.requestId }, ['revoked', 'restored'].includes(error.reason) ? 409 : 400);
+        throw new HttpException({ code: `ENROL_${error.reason.toUpperCase()}`, message: error.message, requestId: request.requestId }, ['revoked', 'restored', 'branch_has_counter'].includes(error.reason) ? 409 : 400);
       }
     }
   }

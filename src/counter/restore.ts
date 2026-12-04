@@ -3,6 +3,7 @@ import type { CounterDatabase } from './sqlite.js';
 import { z } from 'zod';
 import { syncDeviceId } from './provision.js';
 import { ConnectionCheckError, enrolCounter } from './sync-connect.js';
+import { numberFloorsSchema, raiseNumberFloors } from './number-floors.js';
 
 /** Set when the server holds more of this counter's changes than it does: it was restored from a backup (D3). */
 export const RESTORE_FLAG = 'restore_detected';
@@ -11,9 +12,8 @@ export const markRestoreDetected = (database: CounterDatabase) =>
   database.prepare("INSERT INTO sync_state (key, value) VALUES (?, '1') ON CONFLICT (key) DO NOTHING").run(RESTORE_FLAG);
 export const RESTORE_BLOCK_MESSAGE = 'This counter was restored from a backup. Ask the owner for a connection code and reconnect it (Connect to server) before billing or changing stock.';
 
-const reconcileSchema = z.object({
-  known: z.array(z.string()), startAfter: z.number().int().min(0),
-  invoiceFloors: z.record(z.string(), z.number().int()), skuFloors: z.record(z.string(), z.number().int()), lost: z.record(z.string(), z.number().int()),
+const reconcileSchema = numberFloorsSchema.extend({
+  known: z.array(z.string()), startAfter: z.number().int().min(0), lost: z.record(z.string(), z.number().int()),
 });
 
 export interface Reregistration {
@@ -82,15 +82,7 @@ export async function reregisterAsReplacement(database: CounterDatabase, input: 
       rewrite.run(JSON.stringify({ ...payload, deviceId }), item.operationId);
     }
     database.prepare("INSERT INTO sync_state (key, value) VALUES ('sync_device_id', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(deviceId);
-    // Invoice series keys look like "A/2026-27"; raise each local series to at least the server's highest number.
-    const raiseSeries = database.prepare(`INSERT INTO invoice_series (branch_code, financial_year, last_number) VALUES (?, ?, ?)
-      ON CONFLICT (branch_code, financial_year) DO UPDATE SET last_number = MAX(last_number, excluded.last_number)`);
-    for (const [series, highest] of Object.entries(result.invoiceFloors)) {
-      const [code, year] = series.split('/');
-      if (code && year && highest > 0) raiseSeries.run(code, year, highest);
-    }
-    const raiseSku = database.prepare(`INSERT INTO sync_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = CAST(MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)`);
-    for (const [prefix, highest] of Object.entries(result.skuFloors)) raiseSku.run(`sku_floor:${prefix}`, String(highest));
+    raiseNumberFloors(database, result);
     database.prepare("DELETE FROM sync_state WHERE key IN ('replacement_device_id', ?)").run(RESTORE_FLAG);
     database.exec('COMMIT');
     return { secret, deviceId, previousDeviceId, known: known.size, remaining, lost: result.lost };

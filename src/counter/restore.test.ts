@@ -11,11 +11,12 @@ import { createSyncServer } from '../server/server.js';
 import type { SyncDatabase } from '../server/sync.js';
 import { openTestDatabase } from '../server/test-database.js';
 import { openCounterDatabase } from './database.js';
+import { raiseNumberFloors } from './number-floors.js';
 import { isRestoreBlocked, RESTORE_BLOCK_MESSAGE, reregisterAsReplacement } from './restore.js';
 import { completeSale } from './sale.js';
 import { createCounterSession } from './session.js';
 import { addProduct } from './stock.js';
-import { enrolCounter } from './sync-connect.js';
+import { ConnectionCheckError, enrolCounter } from './sync-connect.js';
 import type { SyncTarget } from './sync-client.js';
 import { createSyncRunner } from './sync-runner.js';
 import { TEST_SHOP } from './test-fixtures.js';
@@ -198,5 +199,48 @@ describe('restore from backup (D3)', () => {
     expect(result).toMatchObject({ known: 0, remaining: 1, lost: {} });
     expect((await server.query('SELECT COUNT(*)::int AS n FROM device')).rows[0]).toEqual({ n: 2 }); // the retry reused the same replacement ID
     expect(await sync(counter, { url, deviceId: result.deviceId, secret: result.secret })).toMatchObject({ state: 'synced', pending: 0 });
+  });
+});
+
+describe('a new laptop replacing a failed counter', () => {
+  it('is refused while the old counter is active, then continues the branch numbering and syncs without a flag', async () => {
+    const { counter: old, target } = await connectedCounter(join(dir, 'old.db'));
+    const cable = product(old, 'Cable');
+    sell(old, cable);
+    sell(old, cable);
+    expect(await sync(old, target)).toMatchObject({ state: 'synced', pending: 0 });
+    old.close(); // the laptop fails
+
+    const fresh = counterAt(join(dir, 'new.db'));
+    fresh.exec("INSERT INTO devices (id, branch_id, branch_code) VALUES ('device-2', 'branch-a', 'A')");
+    const replacementCode = await code();
+    const connect = () => enrolCounter({ url, deviceId: 'device-2', code: replacementCode, appVersion: '0.1.0' });
+    const refused = await connect().catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(ConnectionCheckError);
+    expect((refused as ConnectionCheckError).code).toBe('ENROL_BRANCH_HAS_COUNTER');
+
+    await server.query("UPDATE device SET revoked_at = now() WHERE id = 'device-1'"); // the owner revokes the failed laptop
+    const enrolled = await connect();
+    expect(enrolled.floors).toEqual({ invoiceFloors: { 'A/2026-27': 2 }, skuFloors: { A: 1 } });
+    fresh.exec('BEGIN IMMEDIATE');
+    raiseNumberFloors(fresh, enrolled.floors);
+    fresh.exec('COMMIT');
+
+    const charger = product(fresh, 'Charger');
+    expect(charger).toBe('A-000002');
+    expect(sell(fresh, charger).invoiceNumber).toBe('A/2026-27/0003');
+    expect(await sync(fresh, { url, deviceId: 'device-2', secret: enrolled.secret })).toMatchObject({ state: 'synced', pending: 0 });
+    expect(await issues()).toEqual([]);
+    expect((await server.query("SELECT invoice_number FROM sale ORDER BY invoice_number")).rows.map(row => row.invoice_number)).toEqual(['A/2026-27/0001', 'A/2026-27/0002', 'A/2026-27/0003']);
+  });
+
+  it('only ever raises the numbering', () => {
+    const counter = counterAt(join(dir, 'floors.db'));
+    counter.exec("INSERT INTO devices (id, branch_id, branch_code) VALUES ('device-3', 'branch-a', 'A')");
+    const raise = (floors: Parameters<typeof raiseNumberFloors>[1]) => { counter.exec('BEGIN IMMEDIATE'); raiseNumberFloors(counter, floors); counter.exec('COMMIT'); };
+    raise({ invoiceFloors: { 'A/2026-27': 10 }, skuFloors: { A: 5 } });
+    raise({ invoiceFloors: { 'A/2026-27': 3, 'bad': 9 }, skuFloors: { A: 2 } });
+    expect(counter.prepare("SELECT last_number FROM invoice_series WHERE branch_code = 'A' AND financial_year = '2026-27'").get()).toEqual({ last_number: 10 });
+    expect(counter.prepare("SELECT value FROM sync_state WHERE key = 'sku_floor:A'").get()).toEqual({ value: '5' });
   });
 });
