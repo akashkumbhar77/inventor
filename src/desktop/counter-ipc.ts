@@ -12,6 +12,7 @@ import { sendBillEmail, type EmailConfig } from '../counter/email.js';
 import type { ShopProfile } from '../counter/invoice.js';
 import { createCounterSession } from '../counter/session.js';
 import { BRANCH_CODES, isProvisioned, syncDeviceId } from '../counter/provision.js';
+import { checkHighWaterMark, HIGH_WATER_MARK_FILE, recordHighWaterMark, resetHighWaterMark } from '../counter/high-water-mark.js';
 import { isPlaintextDatabase } from '../counter/sqlite.js';
 import { loadDatabaseKey } from './database-key.js';
 import { createSyncConfigStore } from './sync-config.js';
@@ -86,6 +87,8 @@ export type CounterResponse<T> = { ok: true; value: T } | { ok: false; error: st
 
 // Set by registerCounter before any channel is used.
 let log: CounterLog = () => {};
+/** Runs after every request, so the restore high-water mark follows each committed change. */
+let afterRequest: () => void = () => {};
 
 function handle<S extends z.ZodType>(channel: string, schema: S, run: (input: z.infer<S>, event: IpcMainInvokeEvent) => unknown): void {
   ipcMain.handle(channel, async (event: IpcMainInvokeEvent, raw: unknown): Promise<CounterResponse<unknown>> => {
@@ -102,6 +105,8 @@ function handle<S extends z.ZodType>(channel: string, schema: S, run: (input: z.
       log('error', 'ipc.failed', { channel, error: describeError(error) });
       console.error(`[counter] ${channel} failed`, error);
       return { ok: false, error: 'Unexpected error. Check the last bill before trying again.' };
+    } finally {
+      afterRequest();
     }
   });
 }
@@ -118,6 +123,21 @@ export function registerCounter(): () => void {
   const encrypting = isPlaintextDatabase(databasePath);
   const database = openCounterDatabase(databasePath, { key: loadDatabaseKey(userData, log) });
   if (encrypting) log('info', 'database.encrypted', {});
+  // Before anything can bill: a database behind its high-water mark was restored from a backup (D3).
+  const markFile = join(userData, HIGH_WATER_MARK_FILE);
+  const markCheck = checkHighWaterMark(database, markFile);
+  if (markCheck.result !== 'ok') log('warn', 'restore.detected_at_startup', markCheck);
+  const recordMark = (): void => {
+    try {
+      recordHighWaterMark(database, markFile);
+    } catch (error) {
+      log('error', 'restore.mark_write_failed', { error: describeError(error) });
+    }
+  };
+  afterRequest = recordMark;
+  // Background sync also adds changes (for example applying the owner's price changes).
+  const markTimer = setInterval(recordMark, 15_000);
+  markTimer.unref();
   const session = createCounterSession(database, shop);
   const device = () => database.prepare('SELECT id, branch_id, last_sequence FROM devices').get() as { id: string; branch_id: string; last_sequence: number } | undefined;
   const syncConfig = createSyncConfigStore(userData, log);
@@ -202,6 +222,7 @@ export function registerCounter(): () => void {
       // The secret was just issued, so this mainly proves the round trip; it also catches a server on another branch.
       const checked = await checkConnection({ url, secret: enrolled.secret, deviceId: id }, enrolled.branchId);
       syncConfig.save({ url, secret: enrolled.secret });
+      if (replacement) resetHighWaterMark(database, markFile);
       log('info', 'sync.connected', { userId, server: url, deviceId: id, branchId: enrolled.branchId, newCounter: !current, replacement: replacement !== null, serverLastSequence: checked.lastSequence, serverPaused: checked.paused });
       sync.nudge();
       return replacement ? { replaced: true, known: replacement.known, remaining: replacement.remaining, lost: Object.values(replacement.lost).reduce((sum, n) => sum + n, 0) } : { replaced: false };
@@ -241,6 +262,8 @@ export function registerCounter(): () => void {
   });
 
   return () => {
+    clearInterval(markTimer);
+    recordMark();
     sync.stop();
     log('info', 'counter.stopped', { pending: sync.status().pending });
     database.close();

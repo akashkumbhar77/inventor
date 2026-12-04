@@ -338,7 +338,7 @@ Built, on branch `feature/sync-slice-5`. Server migration `20261130090000_staff_
 - **Identity:** the counter's local device ID never changes, because bills reference it. The identity it syncs as (`sync_device_id`) does.
 - **Crash safety:** the replacement ID is kept before the server sees it, the server side is repeatable, and the local changes are one transaction. The secret is saved last, so a crash at any point can be retried with a new code.
 - **Tests and rehearsal:** real backups taken with `VACUUM INTO`. The rehearsal restores the laptop from a backup taken before its last sale: billing stops, the owner makes a code in the browser and the counter re-registers. The old counter shows Revoked, the lost sale is raised, the next invoice skips past it, and the stock difference is exactly that sale.
-- **Not closed:** a restored counter that bills offline before reaching the server can still reuse invoice numbers; they're flagged when they sync. A restore tool that insists on checking in online first comes with backups (step 7). Until then a restore is a manual file copy (see [Windows test install](WINDOWS_POC.md)).
+- **Closed 2026-12-04 for the manual restore procedure:** a restored counter is now blocked at startup, before it reaches the server, because its database is behind the high-water mark it keeps in `counter-mark.json` ([business decisions](BUSINESS_DECISIONS.md) §7). Reused invoice numbers are still flagged when they sync, as a backstop. A restore tool comes with backups (step 7); until then a restore is a manual file copy (see [Windows test install](WINDOWS_POC.md)).
 
 Step 5 (staff, D9, D7, D3) is done apart from that step-7 item.
 
