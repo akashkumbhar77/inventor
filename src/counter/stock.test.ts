@@ -10,6 +10,7 @@ import { findPhone } from './serials.js';
 
 const NOW = Date.parse('2026-11-29T10:00:00Z');
 const owner: Actor = { userId: 'user-owner', grants: [{ branchId: 'branch-a', role: 'owner' }], authenticatedAt: NOW - 60_000 };
+const inventoryLead: Actor = { userId: 'user-inventory-lead', grants: [{ branchId: 'branch-a', role: 'inventory_lead' }], authenticatedAt: NOW - 60_000 };
 const cashier: Actor = { userId: 'user-cashier', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 };
 const EAN = '4006381333931';
 const open: DatabaseSync[] = [];
@@ -87,6 +88,7 @@ describe('receive stock', () => {
   it('rejects a cashier, an unknown product and bad quantities with no writes', () => {
     const database = seeded();
     expect(() => receiveStock(database, cashier, { requestId: 'r', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, unitCostPaise: 20000 }] }, NOW)).toThrow('Only the owner');
+    expect(() => receiveStock(database, inventoryLead, { requestId: 'r-lead', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, unitCostPaise: 20000 }] }, NOW)).toThrow('Only the owner');
     expect(() => receiveStock(database, owner, { requestId: 'r', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, unitCostPaise: 20000 }, { sku: 'NOPE', quantity: 1, unitCostPaise: 20000 }] }, NOW)).toThrow('Unknown product');
     expect(() => receiveStock(database, owner, { requestId: 'r', lines: [{ sku: 'DEMO-CABLE-01', quantity: 0, unitCostPaise: 20000 }] }, NOW)).toThrow('positive');
     expect(stock(database, 'DEMO-CABLE-01')).toBeUndefined();
@@ -145,7 +147,7 @@ describe('weighted average stock value', () => {
       items: [{ sku: 'A-000001', name: 'Demo 20 W charger', quantity: 5, valuePaise: 300000 }, { sku: 'DEMO-CABLE-01', name: 'Demo USB-C cable', quantity: 3, valuePaise: null }],
       totalPaise: 300000, missingCost: 1,
     });
-    expect(() => stockValue(database, { ...owner, grants: [{ branchId: 'branch-a', role: 'manager' }] }, NOW)).toThrow('Only the owner');
+    expect(stockValue(database, { ...owner, grants: [{ branchId: 'branch-a', role: 'manager' }] }, NOW)).toEqual(stockValue(database, owner, NOW));
     expect(listCatalog(database)[0]).not.toHaveProperty('valuePaise');
   });
 });
@@ -186,14 +188,15 @@ describe('IMEI tracking', () => {
 });
 
 describe('stock corrections', () => {
-  it('allows owner and manager with a reason, never below zero', () => {
+  it('allows owner with a reason and denies manager/cashier adjustments', () => {
     const database = seeded();
     const manager: Actor = { ...owner, userId: 'user-manager', grants: [{ branchId: 'branch-a', role: 'manager' }] };
     receiveStock(database, owner, { requestId: 'r-1', lines: [{ sku: 'DEMO-CABLE-01', quantity: 2, unitCostPaise: 100 }] }, NOW);
-    expect(() => adjustStock(database, manager, { requestId: 'a-1', sku: 'DEMO-CABLE-01', quantity: -3, reason: 'lost' }, NOW)).toThrow('fewer units');
-    expect(() => adjustStock(database, manager, { requestId: 'a-1', sku: 'DEMO-CABLE-01', quantity: -1, reason: 'other' }, NOW)).toThrow('note');
+    expect(() => adjustStock(database, owner, { requestId: 'a-1', sku: 'DEMO-CABLE-01', quantity: -3, reason: 'lost' }, NOW)).toThrow('fewer units');
+    expect(() => adjustStock(database, owner, { requestId: 'a-1', sku: 'DEMO-CABLE-01', quantity: -1, reason: 'other' }, NOW)).toThrow('note');
     expect(() => adjustStock(database, cashier, { requestId: 'a-1', sku: 'DEMO-CABLE-01', quantity: -1, reason: 'lost' }, NOW)).toThrow('Only the owner');
-    adjustStock(database, manager, { requestId: 'a-1', sku: 'DEMO-CABLE-01', quantity: -1, reason: 'other', note: 'Shop display unit' }, NOW);
+    expect(() => adjustStock(database, manager, { requestId: 'a-1', sku: 'DEMO-CABLE-01', quantity: -1, reason: 'other', note: 'Shop display unit' }, NOW)).toThrow('Only the owner');
+    adjustStock(database, owner, { requestId: 'a-1', sku: 'DEMO-CABLE-01', quantity: -1, reason: 'other', note: 'Shop display unit' }, NOW);
     expect(value(database, 'DEMO-CABLE-01')).toEqual({ quantity: 1, stock_value_paise: 100 });
     expect(() => database.exec('DELETE FROM adjustments')).toThrow('append-only');
   });
@@ -262,15 +265,30 @@ describe('edit product', () => {
     expect(() => database.exec('DELETE FROM product_edits')).toThrow('append-only');
   });
 
-  it('is owner only, refuses a barcode of another product, and changes IMEI tracking only at zero stock', () => {
+  it('is owner only, refuses a barcode of another product, and locks IMEI tracking after history', () => {
     const database = seeded();
     addProduct(database, owner, charger(), NOW);
     expect(() => editProduct(database, cashier, cable(), NOW)).toThrow('Only the owner');
     expect(() => editProduct(database, owner, cable({ barcodes: ['4006381333931'] }), NOW)).toThrow(); // belongs to the charger
     receiveStock(database, owner, { requestId: 'r-1', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, unitCostPaise: 100 }] }, NOW);
-    expect(() => editProduct(database, owner, cable({ barcodes: [], serialTracked: true, imeisPerUnit: 2 }), NOW)).toThrow('no stock');
+    expect(() => editProduct(database, owner, cable({ barcodes: [], serialTracked: true, imeisPerUnit: 2 }), NOW)).toThrow('locked after transaction history');
     adjustStock(database, owner, { requestId: 'a-1', sku: 'DEMO-CABLE-01', quantity: -1, reason: 'wrong_entry' }, NOW);
-    editProduct(database, owner, cable({ barcodes: [], serialTracked: true, imeisPerUnit: 2 }), NOW);
+    expect(() => editProduct(database, owner, cable({ barcodes: [], serialTracked: true, imeisPerUnit: 2 }), NOW)).toThrow('locked after transaction history');
+  });
+
+  it('allows IMEI tracking changes only for a zero-stock product without transaction history', () => {
+    const database = seeded();
+    editProduct(database, owner, cable({ serialTracked: true, imeisPerUnit: 2 }), NOW);
     expect(listCatalog(database).find(item => item.sku === 'DEMO-CABLE-01')).toMatchObject({ serialTracked: true, imeisPerUnit: 2 });
+  });
+
+  it('locks HSN and GST rate once a product has transaction history, even after stock reaches zero', () => {
+    const database = seeded();
+    receiveStock(database, owner, { requestId: 'receipt-1', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, unitCostPaise: 100 }] }, NOW);
+    completeSale(database, owner, { checkoutId: 'sale-1', branchId: 'branch-a', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1 }], payment: { method: 'upi' } }, NOW);
+
+    expect(() => editProduct(database, owner, cable({ requestId: 'hsn-change', hsnCode: '8545' }), NOW)).toThrow('HSN and GST rate are locked');
+    expect(() => editProduct(database, owner, cable({ requestId: 'gst-change', gstRateBp: 1200 }), NOW)).toThrow('HSN and GST rate are locked');
+    expect(editProduct(database, owner, cable({ requestId: 'name-change', name: 'Renamed cable' }), NOW)).toMatchObject({ sku: 'DEMO-CABLE-01' });
   });
 });

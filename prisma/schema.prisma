@@ -1,0 +1,504 @@
+// Central service schema, sync slice 1 (docs/SYNC_PLAN.md). Migrations are generated from this file
+// with `prisma migrate diff` and are NOT applied anywhere without human review (AGENTS.md).
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// A registered branch counter. Enrolment codes come in slice 4; until then devices are seeded.
+model Device {
+  id           String    @id
+  branchId     String    @map("branch_id")
+  /// SHA-256 of a random device secret; the secret itself is never stored.
+  secretHash   Bytes     @map("secret_hash")
+  lastSequence Int       @default(0) @map("last_sequence")
+  /// Set when an integrity failure stops this counter's queue (D1). Cleared only by an audited resolution.
+  pausedAt     DateTime? @map("paused_at") @db.Timestamptz(3)
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(3)
+  enrolledAt   DateTime  @default(now()) @map("enrolled_at") @db.Timestamptz(3)
+  /// Last authenticated contact (push or device check), for the owner's Counters page.
+  lastSeenAt   DateTime? @map("last_seen_at") @db.Timestamptz(3)
+  appVersion   String?   @map("app_version")
+
+  operations SyncOperation[]
+  issues     SyncIssue[]
+
+  @@map("device")
+}
+
+/// The inbox: one row per accepted operation. Only a hash of the payload is kept (D6: personal data stays on the counter until reviewed).
+model SyncOperation {
+  operationId   String   @id @map("operation_id")
+  deviceId      String   @map("device_id")
+  sequence      Int
+  type          String
+  schemaVersion Int      @map("schema_version")
+  payloadHash   Bytes    @map("payload_hash")
+  /// applied | flagged
+  status        String
+  receivedAt    DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  device Device @relation(fields: [deviceId], references: [id])
+
+  @@unique([deviceId, sequence])
+  @@map("sync_operation")
+}
+
+/// Reconciliation queue. Integrity failures pause the device; business anomalies are accepted and flagged (D1).
+model SyncIssue {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  deviceId    String    @map("device_id")
+  operationId String    @map("operation_id")
+  sequence    Int?
+  /// integrity | anomaly
+  kind        String
+  cause       String
+  detail      String
+  /// The operation as received, retained for reconciliation. Fictional data only until D5 and D6 are settled.
+  payload     Json
+  /// open | resolved
+  status      String    @default("open")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  resolvedAt  DateTime? @map("resolved_at") @db.Timestamptz(3)
+  resolvedBy  String?   @map("resolved_by")
+  /// Set when resolved in the owner web app (D2: the owner resolves every issue).
+  resolvedByOwnerId String? @map("resolved_by_owner_id") @db.Uuid
+  resolution  String?
+
+  device Device @relation(fields: [deviceId], references: [id])
+
+  @@index([deviceId, status])
+  @@map("sync_issue")
+}
+
+model Sale {
+  id            String   @id
+  operationId   String   @unique @map("operation_id")
+  branchId      String   @map("branch_id")
+  deviceId      String   @map("device_id")
+  userId        String   @map("user_id")
+  checkoutId    String   @map("checkout_id")
+  invoiceNumber String   @map("invoice_number")
+  totalPaise    BigInt   @map("total_paise")
+  paymentMethod String   @map("payment_method")
+  tenderedPaise BigInt?  @map("tendered_paise")
+  changePaise   BigInt   @map("change_paise")
+  /// D4: test-mode bills sync and are kept, but reports must exclude them.
+  testBill      Boolean  @map("test_bill")
+  createdAt     DateTime @map("created_at") @db.Timestamptz(3)
+
+  lines SaleLine[]
+
+  // Not unique: a reused number is recorded and flagged (D1), and test bills reuse numbers after the go-live wipe (D4).
+  @@index([branchId, invoiceNumber])
+  @@map("sale")
+}
+
+/// SKUs are branch-scoped text until products sync (slice 3), so there is no product foreign key yet.
+model SaleLine {
+  saleId          String  @map("sale_id")
+  lineNo          Int     @map("line_no")
+  sku             String
+  name            String
+  quantity        Int
+  unitPricePaise  BigInt  @map("unit_price_paise")
+  priceVersion    Int     @map("price_version")
+  hsnCode         String  @map("hsn_code")
+  gstRateBp       Int     @map("gst_rate_bp")
+  discountPaise   BigInt  @map("discount_paise")
+  taxablePaise    BigInt  @map("taxable_paise")
+  cgstPaise       BigInt  @map("cgst_paise")
+  sgstPaise       BigInt  @map("sgst_paise")
+  amountPaise     BigInt  @map("amount_paise")
+  costPaise       BigInt? @map("cost_paise")
+  phones          Json?
+
+  sale Sale @relation(fields: [saleId], references: [id])
+
+  @@id([saleId, lineNo])
+  @@map("sale_line")
+}
+
+// --- Slice 3: catalog, stock ledger and phones as reported by the counters. The counter is the single writer of its
+// branch stock (architecture §2), so these record what it did; nothing here can refuse a committed counter fact.
+// No foreign keys to product: a fact about a product the server has not seen is recorded and flagged (D1), not rejected.
+
+/// Branch-scoped product. SKUs carry the branch code (A-000001), but seeded SKUs can repeat across branches.
+model Product {
+  branchId      String   @map("branch_id")
+  sku           String
+  name          String
+  pricePaise    BigInt   @map("price_paise")
+  gstRateBp     Int      @map("gst_rate_bp")
+  hsnCode       String   @map("hsn_code")
+  priceVersion  Int      @map("price_version")
+  serialTracked Boolean  @map("serial_tracked")
+  imeisPerUnit  Int?     @map("imeis_per_unit")
+  createdAt     DateTime @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @map("updated_at") @db.Timestamptz(3)
+  /// Products the owner confirmed are the same item at different branches share this ID (D7). Counters keep their own SKUs.
+  groupId       String?  @map("group_id") @db.Uuid
+
+  @@id([branchId, sku])
+  @@index([groupId])
+  @@map("product")
+}
+
+/// One row per product.created or product.updated: the product as it was after that change.
+model ProductVersion {
+  operationId   String   @id @map("operation_id")
+  branchId      String   @map("branch_id")
+  sku           String
+  priceVersion  Int      @map("price_version")
+  name          String
+  pricePaise    BigInt   @map("price_paise")
+  gstRateBp     Int      @map("gst_rate_bp")
+  hsnCode       String   @map("hsn_code")
+  serialTracked Boolean  @map("serial_tracked")
+  imeisPerUnit  Int?     @map("imeis_per_unit")
+  changes       Json?
+  createdAt     DateTime @map("created_at") @db.Timestamptz(3)
+
+  @@index([branchId, sku])
+  @@map("product_version")
+}
+
+/// Box barcodes, unique within a branch. The same box at both branches is expected until merges (D7, slice 4).
+model ProductBarcode {
+  branchId String   @map("branch_id")
+  code     String
+  sku      String
+  linkedAt DateTime @map("linked_at") @db.Timestamptz(3)
+
+  @@id([branchId, code])
+  @@index([branchId, sku])
+  @@map("product_barcode")
+}
+
+model StockReceipt {
+  id          String   @id
+  operationId String   @unique @map("operation_id")
+  branchId    String   @map("branch_id")
+  userId      String   @map("user_id")
+  reference   String?
+  createdAt   DateTime @map("created_at") @db.Timestamptz(3)
+
+  lines StockReceiptLine[]
+
+  @@map("stock_receipt")
+}
+
+model StockReceiptLine {
+  receiptId     String @map("receipt_id")
+  sku           String
+  quantity      Int
+  unitCostPaise BigInt @map("unit_cost_paise")
+  units         Json?
+
+  receipt StockReceipt @relation(fields: [receiptId], references: [id])
+
+  @@id([receiptId, sku])
+  @@map("stock_receipt_line")
+}
+
+model PurchaseOrder {
+  id           String   @id
+  operationId  String   @unique @map("operation_id")
+  branchId     String   @map("branch_id")
+  supplierName String   @map("supplier_name")
+  reference    String?
+  status       String   @default("open")
+  createdAt    DateTime @map("created_at") @db.Timestamptz(3)
+
+  lines     PurchaseOrderLine[]
+  receipts  PurchaseReceipt[]
+
+  @@index([branchId, createdAt])
+  @@map("purchase_order")
+}
+
+model PurchaseOrderLine {
+  purchaseOrderId String @map("purchase_order_id")
+  sku             String
+  orderedQuantity Int    @map("ordered_quantity")
+  receivedQuantity Int   @default(0) @map("received_quantity")
+  unitCostPaise   BigInt @map("unit_cost_paise")
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+
+  @@id([purchaseOrderId, sku])
+  @@map("purchase_order_line")
+}
+
+model PurchaseReceipt {
+  id              String   @id
+  operationId     String   @unique @map("operation_id")
+  purchaseOrderId String   @map("purchase_order_id")
+  branchId        String   @map("branch_id")
+  userId          String   @map("user_id")
+  createdAt       DateTime @map("created_at") @db.Timestamptz(3)
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+  lines         PurchaseReceiptLine[]
+
+  @@index([purchaseOrderId, createdAt])
+  @@map("purchase_receipt")
+}
+
+model Transfer {
+  id                   String   @id
+  dispatchOperationId  String   @unique @map("dispatch_operation_id")
+  sourceBranchId       String   @map("source_branch_id")
+  destinationBranchId  String   @map("destination_branch_id")
+  sku                  String
+  quantity             Int
+  status               String
+  acceptedQuantity     Int?     @map("accepted_quantity")
+  shortQuantity        Int?     @map("short_quantity")
+  dispatchedAt         DateTime @map("dispatched_at") @db.Timestamptz(3)
+  receivedAt           DateTime? @map("received_at") @db.Timestamptz(3)
+
+  receipt TransferReceipt?
+
+  @@index([destinationBranchId, status])
+  @@map("transfer")
+}
+
+model TransferReceipt {
+  id            String   @id
+  operationId   String   @unique @map("operation_id")
+  transferId    String   @unique @map("transfer_id")
+  branchId      String   @map("branch_id")
+  userId        String   @map("user_id")
+  acceptedQuantity Int    @map("accepted_quantity")
+  shortQuantity    Int    @map("short_quantity")
+  createdAt     DateTime @map("created_at") @db.Timestamptz(3)
+
+  transfer Transfer @relation(fields: [transferId], references: [id])
+
+  @@map("transfer_receipt")
+}
+
+model SaleReturn {
+  id          String   @id
+  operationId String   @unique @map("operation_id")
+  checkoutId  String   @map("checkout_id")
+  branchId    String   @map("branch_id")
+  userId      String   @map("user_id")
+  createdAt   DateTime @map("created_at") @db.Timestamptz(3)
+
+  lines SaleReturnLine[]
+
+  @@index([branchId, createdAt])
+  @@map("sale_return")
+}
+
+model SaleReturnLine {
+  returnId  String @map("return_id")
+  lineNo    Int    @map("line_no")
+  sku       String
+  quantity  Int
+  resaleable Boolean
+
+  saleReturn SaleReturn @relation(fields: [returnId], references: [id])
+
+  @@id([returnId, lineNo])
+  @@map("sale_return_line")
+}
+
+model PurchaseReceiptLine {
+  receiptId     String @map("receipt_id")
+  sku           String
+  quantity      Int
+  unitCostPaise BigInt @map("unit_cost_paise")
+
+  receipt PurchaseReceipt @relation(fields: [receiptId], references: [id])
+
+  @@id([receiptId, sku])
+  @@map("purchase_receipt_line")
+}
+
+model StockAdjustment {
+  id           String   @id
+  operationId  String   @unique @map("operation_id")
+  branchId     String   @map("branch_id")
+  userId       String   @map("user_id")
+  sku          String
+  quantity     Int
+  reason       String
+  note         String?
+  costPaise    BigInt?  @map("cost_paise")
+  removeImeis  Json?    @map("remove_imeis")
+  restoreImeis Json?    @map("restore_imeis")
+  createdAt    DateTime @map("created_at") @db.Timestamptz(3)
+
+  @@map("stock_adjustment")
+}
+
+/// Append-only stock ledger. Quantity is signed; cost is as the counter recorded it (stock value comes in slice 5).
+model InventoryMovement {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId    String   @map("branch_id")
+  sku         String
+  quantity    Int
+  /// opening | receive | sale | adjustment
+  reason      String
+  costPaise   BigInt?  @map("cost_paise")
+  operationId String   @map("operation_id")
+  createdAt   DateTime @map("created_at") @db.Timestamptz(3)
+
+  @@index([branchId, sku])
+  @@index([operationId])
+  @@map("inventory_movement")
+}
+
+/// Projection of inventory_movement, updated in the same transaction. `sync:check-balances` compares it with a rebuild.
+model InventoryBalance {
+  branchId String @map("branch_id")
+  sku      String
+  quantity Int
+
+  @@id([branchId, sku])
+  @@map("inventory_balance")
+}
+
+/// IMEI-tracked phones. A dual-SIM phone is one unit found by either IMEI.
+model SerialUnit {
+  imei      String   @id
+  imei2     String?  @unique
+  branchId  String   @map("branch_id")
+  sku       String
+  /// in_stock | sold | removed
+  status    String
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(3)
+
+  @@map("serial_unit")
+}
+
+// --- Slice 4: owner web app (D8) and enrolment codes.
+
+/// The owner's web account. Active only after setup: a password plus a confirmed authenticator code.
+model OwnerAccount {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email          String    @unique
+  name           String
+  /// scrypt, as for counter PINs.
+  passwordHash   String?   @map("password_hash")
+  /// AES-256-GCM with OWNER_TOTP_KEY; the server must read it, so it cannot be a hash.
+  totpSecretEnc  Bytes?    @map("totp_secret_enc")
+  /// Last accepted 30-second step, so a code cannot be used twice.
+  totpLastStep   BigInt    @default(0) @map("totp_last_step")
+  active         Boolean   @default(false)
+  failedAttempts Int       @default(0) @map("failed_attempts")
+  lockedUntil    DateTime? @map("locked_until") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("owner_account")
+}
+
+/// One-time setup or recovery link. Only the token's hash is stored.
+model OwnerSetupLink {
+  tokenHash      Bytes     @id @map("token_hash")
+  ownerId        String    @map("owner_id") @db.Uuid
+  /// The authenticator secret offered on this link, until a code confirms it.
+  pendingTotpEnc Bytes?    @map("pending_totp_enc")
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt         DateTime? @map("used_at") @db.Timestamptz(3)
+
+  @@index([ownerId])
+  @@map("owner_setup_link")
+}
+
+model OwnerSession {
+  tokenHash  Bytes    @id @map("token_hash")
+  ownerId    String   @map("owner_id") @db.Uuid
+  createdAt  DateTime @map("created_at") @db.Timestamptz(3)
+  lastSeenAt DateTime @map("last_seen_at") @db.Timestamptz(3)
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@index([ownerId])
+  @@map("owner_session")
+}
+
+/// Short-lived, single-use code the owner gives a counter to connect (replaces sync:register-device).
+model EnrolmentCode {
+  codeHash   Bytes     @id @map("code_hash")
+  branchId   String    @map("branch_id")
+  createdBy  String    @map("created_by") @db.Uuid
+  createdAt  DateTime  @map("created_at") @db.Timestamptz(3)
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt     DateTime? @map("used_at") @db.Timestamptz(3)
+  usedByDevice String? @map("used_by_device")
+
+  @@map("enrolment_code")
+}
+
+// --- Slice 5: staff managed in the owner app and downloaded to counters.
+
+/// Counter staff. The owner sets the PIN in the owner app; only its scrypt hash is stored (and downloaded to counters).
+model Staff {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  /// owner | manager | cashier (the counter role matrix; "owner" here is the counter PIN account, not the web sign-in)
+  role      String
+  branchIds String[] @map("branch_ids")
+  pinHash   String   @map("pin_hash")
+  active    Boolean  @default(true)
+  createdAt DateTime @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(3)
+
+  @@map("staff")
+}
+
+/// Ordered feed of changes for counters to pull, one row per affected branch, each carrying the full current state.
+model DownlinkChange {
+  seq       BigInt   @id @default(autoincrement())
+  branchId  String   @map("branch_id")
+  /// staff.upsert (more kinds in later slices)
+  kind      String
+  entityId  String   @map("entity_id")
+  payload   Json
+  createdAt DateTime @map("created_at") @db.Timestamptz(3)
+
+  @@index([branchId, seq])
+  @@map("downlink_change")
+}
+
+/// A price or detail change the owner made centrally (D9). The counter applies it as its own product edit; the
+/// central product changes only when that edit syncs back (the counter stays the single writer of its products).
+model ProductCommand {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchId      String    @map("branch_id")
+  sku           String
+  /// Only name, pricePaise, gstRateBp, hsnCode.
+  changes       Json
+  /// The product version the owner saw; a counter that had moved on is flagged when it applies the change.
+  baseVersion   Int       @map("base_version")
+  createdBy     String    @map("created_by") @db.Uuid
+  createdAt     DateTime  @map("created_at") @db.Timestamptz(3)
+  /// pending | applied | rejected
+  status        String    @default("pending")
+  reason        String?
+  operationId   String?   @map("operation_id")
+  resolvedAt    DateTime? @map("resolved_at") @db.Timestamptz(3)
+
+  @@index([branchId, sku, createdAt])
+  @@map("product_command")
+}
+
+/// The owner's answer to a merge suggestion (D7). Suggestions themselves come from matching barcodes, on demand.
+model MergeDecision {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  branchA   String   @map("branch_a")
+  skuA      String   @map("sku_a")
+  branchB   String   @map("branch_b")
+  skuB      String   @map("sku_b")
+  /// merged | dismissed
+  decision  String
+  barcode   String
+  decidedBy String   @map("decided_by") @db.Uuid
+  decidedAt DateTime @map("decided_at") @db.Timestamptz(3)
+
+  @@unique([branchA, skuA, branchB, skuB])
+  @@map("merge_decision")
+}

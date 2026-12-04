@@ -1,4 +1,5 @@
-export type Role = 'owner' | 'manager' | 'cashier';
+export const ASSIGNABLE_ROLES = ['owner', 'manager', 'cashier', 'technician', 'inventory_staff', 'inventory_lead', 'catalog_admin', 'accountant'] as const;
+export type Role = (typeof ASSIGNABLE_ROLES)[number] | 'store_manager';
 
 export type Action =
   | 'inventory.view'
@@ -7,18 +8,45 @@ export type Action =
   | 'stock.receive'
   | 'sale.create'
   | 'sale.discount'
+  | 'sale.return'
+  | 'sale.void'
   | 'stock.adjust'
+  | 'stock.cycle_count'
+  | 'stock.write_off'
+  | 'stock.revalue'
   | 'stock.value'
-  | 'transfer.manage';
+  | 'transfer.manage'
+  | 'transfer.prepare'
+  | 'transfer.view'
+  | 'purchase.grn.draft'
+  | 'purchase.po.create'
+  | 'purchase.grn.spot'
+  | 'purchase.variance.approve'
+  | 'purchase.audit'
+  | 'product.archive'
+  | 'serial.return.triage'
+  | 'credit_note.audit'
+  | 'ai.use'
+  | 'bulk.export';
 
-// Confirmed 2026-11-28 (owner sign-off pending, see docs/BUSINESS_DECISIONS.md §7): the "Proposed" column of docs/BUSINESS_DECISIONS.md §3.
-// Discounts: any role, any amount (confirmed 2026-11-28). Anything not listed (returns, reports, AI, manager writes) is denied.
+// Store Manager retains the legacy manager identifier so existing cached grants continue to resolve.
 const GRANTS: Record<Role, readonly Action[]> = {
-  owner: ['inventory.view', 'users.manage', 'product.edit', 'stock.receive', 'sale.create', 'sale.discount', 'stock.adjust', 'stock.value', 'transfer.manage'],
-  // Managers may correct stock (confirmed 2026-11-29). Cost visibility stays owner-only until decided.
-  manager: ['inventory.view', 'sale.discount', 'stock.adjust'],
-  cashier: ['inventory.view', 'sale.create', 'sale.discount'],
+  owner: ['inventory.view', 'users.manage', 'product.edit', 'product.archive', 'stock.receive', 'purchase.grn.draft', 'purchase.po.create', 'purchase.grn.spot', 'purchase.variance.approve', 'purchase.audit', 'sale.create', 'sale.discount', 'sale.return', 'sale.void', 'stock.adjust', 'stock.cycle_count', 'stock.write_off', 'stock.revalue', 'stock.value', 'transfer.manage', 'transfer.prepare', 'transfer.view', 'serial.return.triage', 'credit_note.audit', 'ai.use', 'bulk.export'],
+  manager: ['inventory.view', 'stock.value', 'sale.create', 'sale.discount', 'sale.return', 'sale.void', 'stock.receive', 'purchase.grn.draft', 'purchase.po.create', 'purchase.grn.spot', 'purchase.variance.approve', 'transfer.manage', 'serial.return.triage'],
+  store_manager: ['inventory.view', 'stock.value', 'sale.create', 'sale.discount', 'sale.return', 'sale.void', 'stock.receive', 'purchase.grn.draft', 'purchase.po.create', 'purchase.grn.spot', 'purchase.variance.approve', 'transfer.manage', 'serial.return.triage'],
+  cashier: ['inventory.view', 'sale.create'],
+  technician: ['inventory.view', 'serial.return.triage'],
+  inventory_staff: ['inventory.view', 'purchase.grn.draft', 'transfer.prepare'],
+  inventory_lead: ['inventory.view', 'stock.receive', 'stock.cycle_count', 'transfer.manage'],
+  catalog_admin: ['inventory.view', 'product.edit'],
+  accountant: ['stock.value', 'purchase.audit', 'transfer.view', 'stock.revalue', 'credit_note.audit'],
 };
+
+export function maxDiscountBasisPoints(role: Role): number {
+  if (role === 'owner') return 10_000;
+  if (role === 'manager' || role === 'store_manager') return 1_000;
+  return 0;
+}
 
 /** Confirmed 2026-11-28 (owner sign-off pending): a cached sign-in allows offline work for 24 hours after the last online sign-in. */
 export const OFFLINE_SESSION_MS = 24 * 60 * 60 * 1000;

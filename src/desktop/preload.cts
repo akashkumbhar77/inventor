@@ -5,7 +5,6 @@ const call = (channel: string) => (input?: unknown): Promise<unknown> => ipcRend
 
 contextBridge.exposeInMainWorld('counter', {
   shop: call('counter:shop'),
-  setup: call('counter:setup'),
   users: call('counter:users'),
   signIn: call('counter:signIn'),
   signOut: call('counter:signOut'),
@@ -22,4 +21,16 @@ contextBridge.exposeInMainWorld('counter', {
   invoice: call('counter:invoice'),
   openWhatsApp: call('counter:openWhatsApp'),
   emailBill: call('counter:emailBill'),
+  syncStatus: call('counter:syncStatus'),
+  syncNow: call('counter:syncNow'),
+  connectSync: call('counter:connectSync'),
+  recordReturn: call('counter:recordReturn'),
+  dispatchTransfer: call('counter:dispatchTransfer'),
+  receiveTransfer: call('counter:receiveTransfer'),
+  createPurchaseOrder: call('counter:createPurchaseOrder'),
+  receivePurchase: call('counter:receivePurchase'),
+  previewProductCsv: call('counter:previewProductCsv'),
+  importProductCsv: call('counter:importProductCsv'),
+  listTransfers: call('counter:listTransfers'),
+  listPurchaseOrders: call('counter:listPurchaseOrders'),
 });

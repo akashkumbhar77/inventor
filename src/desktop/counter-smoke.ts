@@ -53,12 +53,12 @@ try {
   assert.equal(page.url(), 'stockroom://app/counter.html');
   assert.equal(await page.evaluate(() => 'require' in window), false);
   assert.deepEqual(await page.evaluate(() => Object.keys(window.counter ?? {}).sort()),
-    ['addProduct', 'adjustStock', 'catalog', 'completeSale', 'editProduct', 'emailBill', 'findPhone', 'invoice', 'linkBarcode', 'openWhatsApp', 'receiveStock', 'recentBills', 'setup', 'shop', 'signIn', 'signOut', 'stockValue', 'users']);
+    ['addProduct', 'adjustStock', 'catalog', 'completeSale', 'connectSync', 'createPurchaseOrder', 'dispatchTransfer', 'editProduct', 'emailBill', 'findPhone', 'importProductCsv', 'invoice', 'linkBarcode', 'listPurchaseOrders', 'listTransfers', 'openWhatsApp', 'previewProductCsv', 'receivePurchase', 'receiveStock', 'receiveTransfer', 'recentBills', 'recordReturn', 'shop', 'signIn', 'signOut', 'stockValue', 'syncNow', 'syncStatus', 'users']);
   assert.equal(await page.getByText('TEST MODE – bills are not valid').count(), 1);
+  await page.getByTestId('sync-status').filter({ hasText: 'Not connected to server' }).waitFor();
+  // Connecting needs the owner, even through the bridge directly.
+  assert.deepEqual(await page.evaluate(() => window.counter!.connectSync({ server: 'http://127.0.0.1:3100', code: 'ABCD-2345' })), { ok: false, error: 'Sign in first' });
 
-  // A set-up counter refuses setup again, so its branch and invoice series can never be reassigned.
-  assert.deepEqual(await page.evaluate(() => window.counter!.setup({ branchCode: 'B', ownerName: 'Intruder', pin: '111111' })),
-    { ok: false, error: 'This counter is already set up' });
   // The bridge rejects extra fields such as a price, and refuses to sell before sign-in.
   assert.deepEqual(await page.evaluate(() => window.counter!.completeSale({ checkoutId: 'x', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, pricePaise: 1 }], payment: { method: 'upi' } })),
     { ok: false, error: 'Invalid request' });
@@ -73,6 +73,13 @@ try {
   await page.keyboard.type('000000', { delay: 60 });
   await page.getByRole('alert').filter({ hasText: 'Wrong PIN' }).waitFor();
   await page.keyboard.type('135790', { delay: 60 });
+  await page.getByRole('searchbox', { name: 'Search products' }).fill('cable');
+  await page.getByRole('button', { name: 'Add Demo USB-C cable 1 m' }).click();
+  assert.equal(await page.getByRole('textbox', { name: 'Discount on Demo USB-C cable 1 m' }).count(), 0);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+
+  await page.getByRole('button', { name: 'Demo Manager' }).click();
+  await page.keyboard.type('975310', { delay: 60 });
   await page.getByRole('searchbox', { name: 'Search products' }).fill('cable');
   await page.getByRole('button', { name: 'Add Demo USB-C cable 1 m' }).click();
   await page.getByRole('button', { name: 'One more Demo USB-C cable 1 m' }).click();
@@ -166,7 +173,7 @@ try {
   await page.keyboard.press('Enter');
   await page.getByRole('textbox', { name: 'Quantity of Demo tempered glass' }).fill('4');
   await page.getByRole('textbox', { name: 'Purchase cost before GST of Demo tempered glass' }).fill('60');
-  await page.getByRole('textbox', { name: 'Supplier bill no. (optional)' }).fill('SUP-001');
+  await page.getByRole('textbox', { name: 'Supplier invoice reference' }).fill('SUP-001');
   await page.getByRole('button', { name: 'Receive stock' }).click();
   await page.getByText('Stock received: 4 × Demo tempered glass.').waitFor();
 
@@ -182,6 +189,7 @@ try {
   await scan(page, DEV_IMEIS[7]);
   await page.getByLabel('IMEI 2 of phone 1').filter({ hasText: DEV_IMEIS[7] }).waitFor();
   await page.getByRole('textbox', { name: 'Purchase cost before GST of Demo smartphone 128 GB' }).fill('10500');
+  await page.getByRole('textbox', { name: 'Supplier invoice reference' }).fill('SUP-002');
   await page.getByRole('button', { name: 'Receive stock' }).click();
   await page.getByText('Stock received: 1 × Demo smartphone 128 GB.').waitFor();
   // Seed ₹51,600 − 2 cables sold (₹240) + screen guard 3 × ₹80 + tempered glass 4 × ₹60 + phone ₹10,500.
@@ -232,17 +240,16 @@ try {
   await scan(page, DEV_IMEIS[6]);
   await page.getByText(`IMEI ${DEV_IMEIS[6]} is already sold.`).waitFor();
 
-  // Manager: only stock corrections; cannot sell even by calling the bridge directly.
+  // Owner: full override can correct stock and view cost valuation.
   await page.getByRole('button', { name: 'Sign out' }).click();
-  await page.getByRole('button', { name: 'Demo Manager' }).click();
-  await page.keyboard.type('975310', { delay: 60 });
+  await page.getByRole('button', { name: 'Demo Owner' }).click();
+  await page.keyboard.type('246810', { delay: 60 });
+  await page.getByRole('button', { name: 'Stock', exact: true }).click();
   await page.getByRole('heading', { name: 'Correct stock' }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Billing', exact: true }).count(), 0);
-  assert.equal(await page.getByRole('heading', { name: 'Receive stock' }).count(), 0);
-  assert.equal(await page.getByRole('heading', { name: /Stock value/ }).count(), 0);
-  assert.deepEqual(await page.evaluate(() => window.counter!.completeSale({ checkoutId: 'm-1', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, priceVersion: 1 }], payment: { method: 'upi' } })),
-    { ok: false, error: 'Not authorized to sell at this branch, or the sign-in has expired' });
-  assert.deepEqual(await page.evaluate(() => window.counter!.stockValue()), { ok: false, error: 'Only the owner can see stock value' });
+  await page.getByRole('heading', { name: /Stock value/ }).waitFor();
+  const stockValueResult = await page.evaluate(() => window.counter!.stockValue()) as { ok: boolean };
+  assert.equal(stockValueResult.ok, true);
+  assert.deepEqual(await page.evaluate(() => window.counter!.syncNow()), { ok: true, value: undefined }); // any signed-in role may retry sync
   await page.getByRole('searchbox', { name: 'Find product to correct' }).fill('cable');
   await page.keyboard.press('Enter');
   await page.getByRole('combobox', { name: 'Reason' }).selectOption('damaged');
@@ -276,25 +283,27 @@ try {
   assert.deepEqual({ ...phones }, { stock: 3, units: 3 }, 'phone stock equals phones in stock');
   assert.deepEqual({ ...phoneValue }, { value: 3 * 1050000, own: 3 * 1050000 }, 'phone stock value equals the phones\' own costs');
 
-  // First run on a fresh laptop: an empty profile shows setup, and the new owner can bill on branch B's series.
+  // First run on a fresh laptop: an empty profile asks to connect first (the full connect flow is in npm run rehearse:sync).
   const freshProfile = mkdtempSync(join(tmpdir(), 'stockroom-setup-'));
   try {
     application = await electron.launch({ args: ['.', '--counter'], env: { ...process.env, STOCKROOM_PROFILE_DIR: freshProfile, STOCKROOM_SHOP_PROFILE: shopFile } });
     const first = await application.firstWindow();
-    const setup = first.getByRole('form', { name: 'Set up this counter' });
-    await setup.getByRole('button', { name: 'Branch B (bills B/…)' }).click();
-    await setup.getByRole('textbox', { name: 'Owner\'s name' }).fill('Demo Owner B');
-    await setup.getByLabel('Owner\'s 6-digit PIN').fill('482913');
-    await setup.getByLabel('PIN again').fill('482913');
-    await setup.getByRole('button', { name: 'Set up counter' }).click();
-    await first.getByRole('button', { name: 'Demo Owner B' }).click();
-    await first.keyboard.type('482913', { delay: 60 });
-    await first.getByRole('button', { name: 'Stock' }).waitFor();
+    const connect = first.getByRole('form', { name: 'Connect this counter' });
+    await connect.getByLabel('Server address').fill('http://example.com');
+    await connect.getByLabel('Connection code').fill('ABCD-2345');
+    await connect.getByRole('button', { name: 'Connect' }).click();
+    await connect.getByRole('alert').filter({ hasText: 'only to this computer or the shop network' }).waitFor();
+    await connect.getByLabel('Server address').fill('http://127.0.0.1:9');
+    await connect.getByRole('button', { name: 'Connect' }).click();
+    await connect.getByRole('alert').filter({ hasText: 'Could not reach the server' }).waitFor();
+    assert.equal(await first.getByRole('heading', { name: 'Who is billing?' }).count(), 0);
     await application.close();
     const fresh = new DatabaseSync(join(freshProfile, 'counter.db'), { readOnly: true });
-    const device = fresh.prepare('SELECT branch_id, branch_code, test_mode FROM devices').all();
+    const devices = fresh.prepare('SELECT COUNT(*) AS n FROM devices').get()!.n;
+    const pending = fresh.prepare("SELECT value FROM sync_state WHERE key = 'pending_device_id'").get();
     fresh.close();
-    assert.deepEqual(device.map(row => ({ ...row })), [{ branch_id: 'branch-b', branch_code: 'B', test_mode: 1 }]);
+    assert.equal(devices, 0, 'not registered until the server accepts the code');
+    assert.match(String(pending?.value), /^[0-9a-f-]{36}$/, 'keeps its own device ID for a retried connect');
   } finally {
     rmSync(freshProfile, { recursive: true, force: true });
   }

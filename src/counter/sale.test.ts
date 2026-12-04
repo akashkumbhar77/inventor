@@ -12,6 +12,10 @@ const cashier: Actor = { userId: 'user-cashier-a', grants: [{ branchId: 'branch-
 const UPI = { method: 'upi' } as const;
 const open: DatabaseSync[] = [];
 const dirs: string[] = [];
+const actorWithRole = (role: string): Actor => ({
+  ...cashier,
+  grants: [{ branchId: 'branch-a', role } as unknown as Actor['grants'][number]],
+});
 
 function seeded(path = ':memory:'): DatabaseSync {
   const database = openCounterDatabase(path);
@@ -39,12 +43,25 @@ describe('permissions', () => {
     expect(can(cashier, 'sale.create', 'branch-a', NOW)).toBe(true);
     expect(can(cashier, 'sale.create', 'branch-b', NOW)).toBe(false);
     expect(can(cashier, 'stock.adjust', 'branch-a', NOW)).toBe(false);
-    expect(can({ ...cashier, grants: [{ branchId: 'branch-a', role: 'manager' }] }, 'sale.create', 'branch-a', NOW)).toBe(false);
+    expect(can({ ...cashier, grants: [{ branchId: 'branch-a', role: 'technician' }] }, 'sale.create', 'branch-a', NOW)).toBe(false);
     expect(can(cashier, 'sale.create', 'branch-a', cashier.authenticatedAt + OFFLINE_SESSION_MS)).toBe(false);
     expect(can(cashier, 'sale.create', 'branch-a', cashier.authenticatedAt - 1)).toBe(false);
     expect(can({ ...cashier, testMode: true }, 'sale.create', 'branch-a', cashier.authenticatedAt + 30 * OFFLINE_SESSION_MS)).toBe(true);
     expect(can({ ...cashier, testMode: true }, 'sale.create', 'branch-a', cashier.authenticatedAt - 1)).toBe(false);
     expect(can({ ...cashier, grants: [{ branchId: 'branch-a', role: 'toString' as never }] }, 'sale.create', 'branch-a', NOW)).toBe(false);
+  });
+
+  it('recognizes the owner-confirmed operational roles with least-privilege grants', () => {
+    expect(can(actorWithRole('inventory_lead'), 'stock.receive', 'branch-a', NOW)).toBe(true);
+    expect(can(actorWithRole('inventory_lead'), 'purchase.grn.spot', 'branch-a', NOW)).toBe(false);
+    expect(can(actorWithRole('store_manager'), 'purchase.grn.spot', 'branch-a', NOW)).toBe(true);
+    expect(can(actorWithRole('inventory_staff'), 'stock.receive', 'branch-a', NOW)).toBe(false);
+    expect(can(actorWithRole('store_manager'), 'sale.return', 'branch-a', NOW)).toBe(true);
+    expect(can(actorWithRole('cashier'), 'sale.return', 'branch-a', NOW)).toBe(false);
+    expect(can(actorWithRole('accountant'), 'stock.value', 'branch-a', NOW)).toBe(true);
+    expect(can(actorWithRole('accountant'), 'stock.receive', 'branch-a', NOW)).toBe(false);
+    expect(can(actorWithRole('catalog_admin'), 'product.edit', 'branch-a', NOW)).toBe(true);
+    expect(can(actorWithRole('technician'), 'stock.adjust', 'branch-a', NOW)).toBe(false);
   });
 });
 
@@ -91,7 +108,7 @@ describe('counter sale', () => {
 
   it.each([
     ['wrong branch grant', { ...cashier, grants: [{ branchId: 'branch-b', role: 'cashier' as const }] }],
-    ['manager (not approved to sell)', { ...cashier, grants: [{ branchId: 'branch-a', role: 'manager' as const }] }],
+    ['technician (not approved to sell)', { ...cashier, grants: [{ branchId: 'branch-a', role: 'technician' as const }] }],
     ['expired offline session', { ...cashier, authenticatedAt: NOW - OFFLINE_SESSION_MS }],
   ])('denies %s with no writes', (_label, actor) => {
     const database = seeded();
@@ -139,11 +156,14 @@ describe('counter sale', () => {
 
   it('applies a line discount before GST and records it', () => {
     const database = seeded();
-    const result = completeSale(database, cashier, { checkoutId: 'c-1', branchId: 'branch-a', lines: [{ sku: 'DEMO-CABLE-01', quantity: 2, discountPaise: 1800 }], payment: UPI }, NOW);
+    const manager = actorWithRole('store_manager');
+    const result = completeSale(database, manager, { checkoutId: 'c-1', branchId: 'branch-a', lines: [{ sku: 'DEMO-CABLE-01', quantity: 2, discountPaise: 1800 }], payment: UPI }, NOW);
     expect(result.totalPaise).toBe(68440); // (₹598 − ₹18) × 1.18
     expect(database.prepare('SELECT discount_paise FROM sale_lines').get()).toEqual({ discount_paise: 1800 });
-    expect(() => completeSale(database, cashier, { checkoutId: 'c-2', branchId: 'branch-a', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, discountPaise: 30000 }], payment: UPI }, NOW))
-      .toThrow('Discount must be between');
+    expect(() => completeSale(database, cashier, { checkoutId: 'c-2', branchId: 'branch-a', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, discountPaise: 1 }], payment: UPI }, NOW))
+      .toThrow('Not authorized to give discounts');
+    expect(() => completeSale(database, manager, { checkoutId: 'c-2', branchId: 'branch-a', lines: [{ sku: 'DEMO-CABLE-01', quantity: 1, discountPaise: 3000 }], payment: UPI }, NOW))
+      .toThrow('Discount exceeds role limit');
   });
 
   it('refuses products without a GST rate and counters without an invoice series', () => {

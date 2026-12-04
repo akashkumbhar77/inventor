@@ -23,6 +23,15 @@ export function addStock(database: DatabaseSync, branchId: string, sku: string, 
   return cost;
 }
 
+/** Adds units with no purchase cost and preserves unknown valuation instead of inventing zero cost. */
+export function addUnknownStock(database: DatabaseSync, branchId: string, sku: string, quantity: number): void {
+  const cost = safe(quantity, 'Unknown stock quantity');
+  if (!Number.isSafeInteger(cost) || cost <= 0) throw new Error('Unknown stock quantity is out of range');
+  const row = database.prepare('SELECT quantity, stock_value_paise FROM inventory WHERE branch_id = ? AND sku = ?').get(branchId, sku);
+  if (!row) database.prepare('INSERT INTO inventory (branch_id, sku, quantity, stock_value_paise) VALUES (?, ?, ?, NULL)').run(branchId, sku, quantity);
+  else database.prepare('UPDATE inventory SET quantity = quantity + ?, stock_value_paise = NULL WHERE branch_id = ? AND sku = ?').run(quantity, branchId, sku);
+}
+
 /** Cost of `quantity` units at the current weighted average, or null when cost is unknown. Does not change stock. */
 export function averageCost(database: DatabaseSync, branchId: string, sku: string, quantity: number): { onHand: number; cost: number | null } {
   const row = database.prepare('SELECT quantity, stock_value_paise FROM inventory WHERE branch_id = ? AND sku = ?').get(branchId, sku);

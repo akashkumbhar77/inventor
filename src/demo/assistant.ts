@@ -14,6 +14,19 @@ export interface AssistantTurn {
   text: string;
 }
 
+const piiPatterns: readonly [RegExp, string][] = [
+  [/\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/gi, '[GSTIN REDACTED]'],
+  [/\b(?:\+?91[\s-]?)?[6-9](?:[\s-]?\d){9}\b/g, '[PHONE REDACTED]'],
+  [/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[EMAIL REDACTED]'],
+  [/\b(customer|supplier|vendor)(?:\s+name)?(?:\s*(?:is|named|:)\s*|\s+)([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})/gi, '$1 [NAME REDACTED]'],
+  [/\baddress\s*[:=]\s*[^.!?\n]+/gi, 'address [REDACTED]'],
+  [/\b[\w#.,/-]+(?:\s+[\w#.,/-]+){0,10}\s+\d{6}\b/g, '[ADDRESS REDACTED]'],
+];
+
+export function redactPromptPii(text: string): string {
+  return piiPatterns.reduce((redacted, [pattern, replacement]) => redacted.replace(pattern, replacement), text);
+}
+
 export interface AssistantChart {
   title: string;
   kind: 'bar' | 'line';
@@ -54,7 +67,10 @@ function tool<S extends z.ZodType>(definition: { name: string; description: stri
   };
 }
 
-function tools(store: DemoStore, now: Date, setChart: (chart: AssistantChart) => void): LocalTool[] {
+/** What the assistant reads: the demo store, or the owner app's view of the central records. */
+export type AssistantData = Pick<DemoStore, 'allSales' | 'catalog' | 'records'>;
+
+function tools(store: AssistantData, now: Date, setChart: (chart: AssistantChart) => void): LocalTool[] {
   const sales = () => store.allSales();
   const json = (value: unknown) => JSON.stringify(value);
   return [
@@ -93,7 +109,7 @@ function tools(store: DemoStore, now: Date, setChart: (chart: AssistantChart) =>
     }),
     tool({
       name: 'get_stock_movements',
-      description: 'Recent stock changes recorded since the demo was last reset: sales, deliveries received, returns and transfers, newest first.',
+      description: 'Recent stock changes, newest first: sales, deliveries received, returns and transfers.',
       inputSchema: z.object({ branch: branchScope, limit: z.number().int().min(1).max(50) }),
       run: ({ branch, limit }) => json(store.records().movements.filter(move => branch === 'both' || move.branch === branch).slice(0, limit).map(move => ({ at: move.at, type: move.kind, branch: branchNames[move.branch], product: move.name, change: move.change, balanceAfter: move.balanceAfter, reference: move.reference, note: move.note }))),
     }),
@@ -120,10 +136,12 @@ function tools(store: DemoStore, now: Date, setChart: (chart: AssistantChart) =>
   ];
 }
 
-function systemPrompt(now: Date, branch: Branch): string {
+const DEMO_DATA_NOTE = 'All data is fictional demo data: about 30 days of sample sales history plus anything done in the demo since it was last reset. Today\'s sales come only from the demo.';
+
+function systemPrompt(now: Date, branch: Branch, dataNote: string): string {
   return [
     'You are the shop assistant inside Stockroom, an inventory and billing app for a two-branch electronics shop in Pune. You answer the owner\'s questions about sales and stock.',
-    'All data is fictional demo data: about 30 days of sample sales history plus anything done in the demo since it was last reset. Today\'s sales come only from the demo.',
+    dataNote,
     'Get every figure from the tools. Never estimate, invent or recall numbers. If the tools cannot answer a question, say what you can answer instead.',
     'You can only read data. If asked to change stock, prices, sales or products, explain that the owner must do that in the app.',
     'Reply in the language of the owner\'s latest question. If it is in Marathi (often spoken, so it may mix in English product names), reply in simple spoken-style Marathi in Devanagari; keep product names as they are. Branch A is शाखा अ and Branch B is शाखा ब.',
@@ -140,6 +158,7 @@ export interface AssistantProvider {
 }
 
 export function resolveProvider(env: NodeJS.ProcessEnv = process.env): AssistantProvider | null {
+  if (env.ENABLE_AI_FEATURES !== 'true') return null;
   if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) return { client: new Anthropic(), model: 'claude-opus-5-5', name: 'Anthropic' };
   if (env.OPENROUTER_API_KEY) {
     return { client: new Anthropic({ baseURL: 'https://openrouter.ai/api', authToken: env.OPENROUTER_API_KEY, apiKey: null }), model: 'anthropic/claude-opus-5.5', name: 'OpenRouter' };
@@ -149,20 +168,21 @@ export function resolveProvider(env: NodeJS.ProcessEnv = process.env): Assistant
 
 const maxToolRounds = 8;
 
-export function createAssistant(store: DemoStore, provider: AssistantProvider | null = resolveProvider()) {
+/** `dataNote` tells the model where the figures come from (the demo, or the counters as last synced). */
+export function createAssistant(store: AssistantData, provider: AssistantProvider | null = resolveProvider(), options: { dataNote?: () => string } = {}) {
   return async function ask(branch: Branch, conversation: AssistantTurn[], now = new Date()): Promise<AssistantAnswer> {
     if (!provider) throw new AssistantUnavailableError('The AI assistant is not set up: add OPENROUTER_API_KEY or ANTHROPIC_API_KEY to the .env file and restart the demo.', 503);
     let chart: AssistantChart | null = null;
     const available = tools(store, now, next => { chart = next; });
     const definitions: Anthropic.Tool[] = available.map(item => ({ name: item.name, description: item.description, input_schema: item.inputSchema }));
-    const messages: Anthropic.MessageParam[] = conversation.map(turn => ({ role: turn.role, content: turn.text }));
+    const messages: Anthropic.MessageParam[] = conversation.map(turn => ({ role: turn.role, content: redactPromptPii(turn.text) }));
     try {
       for (let round = 0; round < maxToolRounds; round += 1) {
         const response = await provider.client.messages.create({
           model: provider.model,
           max_tokens: 16000,
           output_config: { effort: 'low' },
-          system: systemPrompt(now, branch),
+          system: systemPrompt(now, branch, options.dataNote?.() ?? DEMO_DATA_NOTE),
           tools: definitions,
           messages,
         });

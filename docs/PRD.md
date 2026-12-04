@@ -19,17 +19,22 @@ The first milestone is a convincing, clearly labeled demo. The next milestone is
 - Give the owner cross-branch visibility, subject to synchronization freshness.
 - Provide AI-assisted business questions, anomaly alerts and product-entry drafts without allowing autonomous business actions.
 
-Success means the agreed demo journey can be shown end to end and, before production rollout, offline sales survive restart, synchronize without duplication, and reconcile with branch stock. Numerical performance targets will be agreed after counter hardware and representative catalog size are known.
+Success means the agreed demo journey can be shown end to end and, before production rollout, offline sales survive restart, synchronize without duplication, and reconcile with branch stock. Owner-provided performance and recovery targets are provisional and must be measured on approved hardware and through recovery drills.
 
 ## 3. Users and Permissions
 
 | User | Core responsibilities |
 | --- | --- |
-| Owner | View both branches, reports, audit activity, AI features and business settings. |
-| Manager | Maintain catalog, purchasing, receiving, transfers and permitted adjustments. |
-| Cashier | Make sales and handle permitted returns at an assigned branch. |
+| Owner | All-branch costs/margins, catalog/archive, purchasing overrides, transfers, write-offs, full void/return override, AI and bulk export. |
+| Store Manager | Assigned-branch inventory, Spot GRN, transfer approvals, variance approval, returned IMEI status, same-day voids and returns; discounts capped at 10%. |
+| Cashier | Sales only; no discounts, voids, standalone returns or bulk export. May cancel an unbilled cart. |
+| Technician | Quarantine triage for returned IMEIs only. |
+| Inventory Staff | Draft GRNs and pick/pack transfers only. |
+| Inventory Lead | PO-bounded receiving, transfer approval and capped cycle counts. |
+| Catalog Admin | Catalog/price edits, no archive. |
+| Accountant | All-branch cost visibility; audit-only purchasing/transfers; cost revaluation and credit-note audit only. |
 
-Permission assignments, discount limits, refund limits and approval rules must be confirmed. Access is checked on the server and, for offline counter operations, against locally cached authorization.
+Enforce these grants with branch scope on the server and offline from cached authorization. Store Manager/Owner PIN is required for voids and above-tolerance GRNs; Accountant PIN is required for cost revaluation.
 
 ## 4. Scope and Exclusions
 
@@ -43,7 +48,7 @@ Permission assignments, discount limits, refund limits and approval rules must b
 
 ### Deferred
 
-- GST invoicing and automated payment processing or UPI confirmation.
+- Automated payment processing or UPI confirmation. GST invoice development is owner-approved, but real billing is blocked on written Accountant sign-off and legal review.
 - Production barcode scanning. The demo supports keyboard-wedge scanners (added 2026-11-24 at the project lead's request); the branches' actual scanner models, modes and barcode sources must be tested before real use.
 - Offline use by other devices, automatic offline replacement of a failed counter and autonomous AI actions.
 - Replenishment forecasting as a committed first-release feature.
@@ -58,25 +63,25 @@ Show sales, stock, inventory value, low-stock alerts and recent activity for an 
 
 ### 5.2 Catalog and Inventory
 
-Maintain product, variant, SKU, category, attributes, purchase cost, selling price, status and per-branch reorder level. Support searching, filtering, create/edit, safe archiving and validated CSV import. Optional serial or IMEI tracking must be defined per product when required. Record every stock change in a movement ledger; adjustments require a reason and appropriate permission. Negative stock is prohibited by default.
+Maintain SKU, name, brand, category/subcategory, barcode/EAN, HSN, GST rate, IMEI tracking, UOM, cost, MRP, selling price and branch reorder level. UTF-8 CSV preview supports add/update by SKU, row errors, duplicate rejection and a visible selected atomicity; it never overwrites stock. Lock SKU/IMEI tracking/UOM/HSN/GST after stock or transaction history. Owner alone archives, blocked by stock, in-transit quantity or open POs. Seed branch-level reorder defaults: accessories 15, budget/mid-tier phones 4, flagship/tablets/laptops 1, order-on-demand 0. Record all stock changes in an immutable ledger.
 
 ### 5.3 Purchasing and Receiving
 
-Maintain suppliers and purchase orders with product quantities and expected cost. Record partial or complete deliveries, mismatches and closure. An authorized user can also receive stock without a purchase order. Each accepted quantity creates a branch inventory movement and activity record.
+Maintain supplier legal/trade identity, tax/contact details, authorized brands, terms and protected bank data. Normal GRN requires a PO; Spot GRN requires Manager/Owner override and invoice attachment. Block over-delivery without Owner PO amendment; shortages stay backordered unless supplier-confirmed short-close. Auto-accept only price differences within both ₹2/unit and ₹10/invoice; otherwise require Manager/Owner PIN before stock is sellable. Log variances. Reject missing/zero cost; zero-receipt POs may be cancelled with reason; partial POs are short-closed, never deleted. Posted cost corrections use audited financial documents. Ordinary goods use branch WAC; phones use landed cost per IMEI.
 
 ### 5.4 Billing and Returns
 
-Allow a cashier to find products, build a cart, change quantities, apply authorized discounts and record payment method and amount. Completing a sale must atomically save the sale and its lines, deduct local stock and queue synchronization. Recorded UPI is a payment entry, not proof of provider confirmation.
+Cashiers record one Cash/UPI/Card tender per sale, with optional UPI/Card reference; no split tender. Discounts are capped by role: cashier 0%, manager 10%, owner 100%. Current prices apply to new carts; active/parked carts revalidate and prompt on resume/checkout. Same-day invoice void is manager/owner-PIN approved before Z-Close with reason; later reversals require Return + Credit Note. A voided number is retired. Completing a sale atomically saves immutable price/cost/tax snapshots, deducts local stock and queues sync.
 
-Returns reference an original sale and cannot exceed its remaining returnable quantity. The operator specifies whether each item is fit for resale; only eligible stock is returned to the sellable balance. Refund and approval policies remain to be confirmed.
+Under the owner-proposed policy, exchange/credit-note requests are at the original branch within 7 days, require the original invoice and Manager/Owner approval, and cannot be processed as standalone cashier returns. The system records amount, tax reversal and intended payout method only; it does not execute payments. IMEI returns must match the original sale and enter quarantine. Manager/authorized Technician inspection assigns sealed resale, Open-Box/Demo, RMA/Service, or Owner-approved write-off. A qualified adviser must review customer wording and legal/tax treatment before live use.
 
 ### 5.5 Transfers
 
-Transfer status moves through draft, dispatched and received, including partial receipt or discrepancy. Dispatch deducts source stock and creates in-transit stock; receipt adds only accepted quantities to the destination. A draft can be canceled before dispatch. Later corrections use authorized, audited operations. A destination cannot receive a dispatch that has not yet synchronized to it.
+Inventory Staff prepare; Sending Manager approves/dispatches with Transfer Memo/Delivery Challan; Receiving Manager scans/counts and confirms. Dispatch moves stock to In-Transit; IMEIs must match scans at dispatch and receipt. Discrepancies block completion and are investigated by both Managers within 24 hours; Owner approves resolution and Accountant posts its financial entry. BR1/BR2, CN1/CN2, TR1/TR2 and GRN1/GRN2 sequences are configured per branch/FY, subject to accountant/legal approval. E-Way Bill threshold is configurable, default ₹50,000, and requires adviser confirmation.
 
 ### 5.6 Administration
 
-Manage users, roles, assigned branches, registered counters and settings. Audit sales, returns, receiving, transfers, adjustments, permission changes and synchronization failures. Show device connectivity, queue backlog and backup health to authorized administrators.
+Manage users, roles, branch identity/configuration, registered counters and settings. Audit sales, returns, receiving, transfers, adjustments, permission changes and sync failures. Capture hardware readiness metadata. Cloud snapshots run every 15 minutes; encrypted local backup runs at Z-Close. Verify RPO <=15 minutes, RTO <2 hours and zero loss of committed offline bills after reconnect. Daily IMEI/tender reconciliation and close-of-day queue review are required.
 
 ### 5.7 AI Capabilities
 
@@ -84,7 +89,7 @@ Manage users, roles, assigned branches, registered counters and settings. Audit 
 2. **Anomaly alerts:** flag explainable unusual discounts, adjustments or sales patterns for human review; an alert is not proof of misconduct.
 3. **Product entry:** extract proposed fields from user-supplied descriptions or documents. Validate and show a draft; a person approves before saving.
 
-AI must not run arbitrary SQL, bypass permissions or autonomously change records. Cloud AI may be unavailable offline; billing must continue independently. AI vendor, cost, retention and data-use terms require approval. Demo responses are identified as simulated unless a real service is connected.
+AI is disabled by default, must not run arbitrary SQL, bypass permissions or autonomously change records. External enterprise requests require PII redaction (names, phones, addresses, GSTINs, supplier names) and approved zero-retention/no-training terms. Only Owner has AI tools. AI outage cannot block billing; demo responses remain labeled simulated.
 
 ## 6. Offline and Multi-Device Requirements
 

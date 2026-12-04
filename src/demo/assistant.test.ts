@@ -56,13 +56,28 @@ describe('owner assistant', () => {
     expect((calls[1]!.messages.at(-1)!.content as Anthropic.ToolResultBlockParam[])[0]).toMatchObject({ is_error: true });
   });
 
+  it('redacts customer and supplier identifiers from prompts before provider calls', async () => {
+    const { provider, calls } = scripted(() => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Summary.' }] }));
+    await createAssistant(new DemoStore(sampleCatalog), provider)('branch-a', [{
+      role: 'user',
+      text: 'Customer Asha Patil phone 98765 43210 GSTIN 27ABCDE1234F1Z5 email asha@example.com, supplier: Demo Mobiles, address: 12 Main Road, Pune 411033',
+    }], now);
+
+    const sentPrompt = JSON.stringify(calls[0]!.messages);
+    for (const sensitiveValue of ['Asha Patil', '98765 43210', '27ABCDE1234F1Z5', 'asha@example.com', 'Demo Mobiles', '12 Main Road', '411033']) {
+      expect(sentPrompt).not.toContain(sensitiveValue);
+    }
+  });
+
   it('handles refusal, a missing key and the OpenRouter configuration', async () => {
     const store = new DemoStore(sampleCatalog);
     const refused = scripted(() => ({ stop_reason: 'refusal', content: [] }));
     expect((await createAssistant(store, refused.provider)('branch-a', [{ role: 'user', text: 'x' }], now)).answer).toMatch(/can't help/);
     await expect(createAssistant(store, null)('branch-a', [{ role: 'user', text: 'x' }], now)).rejects.toBeInstanceOf(AssistantUnavailableError);
     expect(resolveProvider({})).toBeNull();
-    expect(resolveProvider({ OPENROUTER_API_KEY: 'test-key' })).toMatchObject({ name: 'OpenRouter', model: 'anthropic/claude-opus-5.5' });
-    expect(resolveProvider({ ANTHROPIC_API_KEY: 'a', OPENROUTER_API_KEY: 'b' })).toMatchObject({ name: 'Anthropic', model: 'claude-opus-5-5' });
+    expect(resolveProvider({ OPENROUTER_API_KEY: 'test-key' })).toBeNull();
+    expect(resolveProvider({ ENABLE_AI_FEATURES: 'false', ANTHROPIC_API_KEY: 'a' })).toBeNull();
+    expect(resolveProvider({ ENABLE_AI_FEATURES: 'true', OPENROUTER_API_KEY: 'test-key' })).toMatchObject({ name: 'OpenRouter', model: 'anthropic/claude-opus-5.5' });
+    expect(resolveProvider({ ENABLE_AI_FEATURES: 'true', ANTHROPIC_API_KEY: 'a', OPENROUTER_API_KEY: 'b' })).toMatchObject({ name: 'Anthropic', model: 'claude-opus-5-5' });
   });
 });

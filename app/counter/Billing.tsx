@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { findByCode, isBoxBarcode, looksLikeImei, normalizeCode, validateBarcode } from '../../src/domain/barcode.js';
 import { gstLine } from '../../src/domain/gst.js';
 import { formatPaise, parseRupeesToPaise } from '../../src/domain/money.js';
@@ -19,7 +19,7 @@ interface CartLine {
 /** Empty means no discount; otherwise a rupee amount. Returns null when the text is not a valid amount. */
 const discountPaise = (text: string): number | null => (/^\s*(0+(\.0*)?)?\s*$/.test(text) ? 0 : parseRupeesToPaise(text));
 
-export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: ShopProfile; canManageStock: boolean; active: boolean; emailEnabled: boolean }) {
+export function Billing({ shop, canManageStock, canReceiveSpot, discountLimitBasisPoints, active, emailEnabled }: { shop: ShopProfile; canManageStock: boolean; canReceiveSpot: boolean; discountLimitBasisPoints: number; active: boolean; emailEnabled: boolean }) {
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [search, setSearch] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -52,10 +52,9 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
   }, (e: Error) => setError(e.message));
 
   const loadCatalog = () => counterApi.catalog().then(setCatalog, (e: Error) => setError(e.message));
-  // Reload when the screen comes back from Stock, so new products, prices and stock levels show,
-  // and refresh any bill in progress so it is completed at the price the screen shows.
-  useEffect(() => {
-    if (!active) return;
+  // Reload when the screen comes back from Stock (or a sale was refused for a changed price), so new products, prices
+  // and stock levels show, and refresh any bill in progress so it is completed at the price the screen shows.
+  const refreshBill = useCallback(() => {
     counterApi.catalog().then(fresh => {
       setCatalog(fresh);
       setCart(current => {
@@ -70,7 +69,10 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
         return next;
       });
     }, (e: Error) => setError(e.message));
-  }, [active]);
+  }, []);
+  useEffect(() => {
+    if (active) refreshBill();
+  }, [active, refreshBill]);
 
   const results = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -80,7 +82,9 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
   const preview = cart.map(line => {
     if (line.item.serialTracked && line.imeis.length === 0) return { line, tax: null, needsImei: true };
     const discount = discountPaise(line.discountText);
-    if (discount === null || discount > line.item.pricePaise * line.quantity) return { line, tax: null, needsImei: false };
+    const grossPaise = line.item.pricePaise * line.quantity;
+    if (!Number.isSafeInteger(grossPaise) || discount === null || discount > grossPaise
+      || discount > Number(BigInt(grossPaise) * BigInt(discountLimitBasisPoints) / 10_000n)) return { line, tax: null, needsImei: false };
     return { line, needsImei: false, tax: gstLine({ ratePaise: line.item.pricePaise, quantity: line.quantity, discountPaise: discount, gstRateBp: line.item.gstRateBp }) };
   });
   const invalidDiscount = preview.some(entry => entry.tax === null);
@@ -198,7 +202,11 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
       const message = (e as Error).message;
       // A conflict means this bill was already saved (e.g. the screen missed the confirmation) and the cart changed since.
       if (message.includes('Conflicting checkout ID')) setAlreadySaved(true);
-      else setError(`${message}. If you are not sure whether the bill was saved, check Recent bills before trying again.`);
+      // A price changed (for example from the owner app) since the item was added: show the new price and let them complete again.
+      else if (message.includes('has changed; check the bill')) {
+        refreshBill();
+        setError(`${message}. The bill now shows the new price; check it and complete the sale again.`);
+      } else setError(`${message}. If you are not sure whether the bill was saved, check Recent bills before trying again.`);
     } finally {
       setBusy(false);
     }
@@ -295,7 +303,7 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
           </div>
         )}
         {addingCode !== null && (
-          <ProductForm initialBarcode={addingCode} onSaved={sku => void afterCatalogChange(sku)} onCancel={() => setAddingCode(null)} />
+          <ProductForm initialBarcode={addingCode} allowOpeningStock={canReceiveSpot} onSaved={sku => void afterCatalogChange(sku)} onCancel={() => setAddingCode(null)} />
         )}
         <ul className="product-list">
           {results.map(item => (
@@ -337,10 +345,10 @@ export function Billing({ shop, canManageStock, active, emailEnabled }: { shop: 
               <button type="button" aria-label={`One more ${line.item.name}`} disabled={line.quantity >= line.item.stock} onClick={() => update(line.item.sku, { quantity: line.quantity + 1 })}>+</button>
             </div>
             )}
-            <label className="discount">Disc. ₹
+            {discountLimitBasisPoints > 0 && <label className="discount">Disc. ₹
               <input inputMode="decimal" value={line.discountText} aria-invalid={tax === null} aria-label={`Discount on ${line.item.name}`} data-scan-capture={`discount:${line.item.sku}`}
                 onChange={e => update(line.item.sku, { discountText: e.target.value })} />
-            </label>
+            </label>}
             <strong className="cart-amount">{tax ? formatPaise(tax.amountPaise) : needsImei ? 'Scan IMEI' : 'Check discount'}</strong>
           </div>
         ))}

@@ -7,6 +7,7 @@ import { Billing } from './Billing.js';
 import { Setup } from './Setup.js';
 import { SignIn } from './SignIn.js';
 import { StockScreen } from './StockScreen.js';
+import { SyncStatus } from './SyncStatus.js';
 import './counter.css';
 
 function CounterApp() {
@@ -24,7 +25,9 @@ function CounterApp() {
     // A manager cannot sell, so they start (and stay) on Stock.
     setTab(signedIn.canSell ? 'billing' : 'stock');
   }, []);
-  const hasStock = user !== null && (user.canManageStock || user.canAdjust || user.canSeeValue);
+  const onSessionEnded = useCallback(() => setUser(null), []);
+  const hasStock = user !== null && (user.canManageStock || user.canReceiveSpot || user.canReceivePurchase || user.canCreatePurchaseOrder
+    || user.canViewPurchaseOrders || user.canRecordReturn || user.canManageTransfers || user.canViewTransfers || user.canAdjust || user.canSeeValue);
 
   if (error) return <main className="signin"><p className="counter-error" role="alert">{error}</p></main>;
   if (!shop) return null;
@@ -39,6 +42,7 @@ function CounterApp() {
             <button type="button" aria-current={tab === 'stock' ? 'page' : undefined} onClick={() => setTab('stock')}>Stock</button>
           </nav>
         )}
+        {shop.provisioned && <SyncStatus signedIn={user !== null} canConnect={user?.canManageDevices === true} onSessionEnded={onSessionEnded} />}
         {user && (
           <span className="counter-user">
             {user.name}
@@ -49,8 +53,8 @@ function CounterApp() {
       {!shop.provisioned ? <Setup onDone={loadShop} /> : !user ? <SignIn onSignedIn={onSignedIn} /> : (
         <>
           {/* Billing stays mounted while the owner uses Stock, so a bill in progress is not lost. */}
-          {user.canSell && <div hidden={tab !== 'billing'}><Billing shop={shop} emailEnabled={shop.emailEnabled} canManageStock={user.canManageStock} active={tab === 'billing'} /></div>}
-          {tab === 'stock' && hasStock && <StockScreen caps={user} />}
+          {user.canSell && <div hidden={tab !== 'billing'}><Billing shop={shop} emailEnabled={shop.emailEnabled} canManageStock={user.canManageStock} canReceiveSpot={user.canReceiveSpot} discountLimitBasisPoints={user.discountLimitBasisPoints} active={tab === 'billing'} /></div>}
+          {tab === 'stock' && hasStock && <StockScreen caps={user} branchId={shop.branchId} />}
         </>
       )}
     </>

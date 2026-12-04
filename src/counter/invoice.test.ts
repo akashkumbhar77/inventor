@@ -12,6 +12,7 @@ import { TEST_SHOP } from './test-fixtures.js';
 
 const NOW = Date.parse('2026-11-28T10:00:00Z');
 const cashier: Actor = { userId: 'user-cashier-a', grants: [{ branchId: 'branch-a', role: 'cashier' }], authenticatedAt: NOW - 60_000 };
+const manager: Actor = { userId: 'user-manager-a', grants: [{ branchId: 'branch-a', role: 'manager' }], authenticatedAt: NOW - 60_000 };
 const open: DatabaseSync[] = [];
 
 function seeded(): DatabaseSync {
@@ -29,7 +30,7 @@ function seeded(): DatabaseSync {
 }
 
 const sell = (database: DatabaseSync, checkoutId: string, customer?: { name?: string; mobile?: string; whatsappConsent?: boolean }) =>
-  completeSale(database, cashier, { checkoutId, branchId: 'branch-a', lines: [{ sku: 'DEMO-CABLE-01', quantity: 2, discountPaise: 1800 }], payment: { method: 'upi' }, customer }, NOW);
+  completeSale(database, manager, { checkoutId, branchId: 'branch-a', lines: [{ sku: 'DEMO-CABLE-01', quantity: 2, discountPaise: 1800 }], payment: { method: 'upi' }, customer }, NOW);
 
 afterEach(() => open.splice(0).forEach(database => database.close()));
 
@@ -78,7 +79,7 @@ describe('invoice', () => {
       payment: { method: 'upi', tenderedPaise: null, changePaise: 0 },
     });
     expect(invoice.lines).toEqual([{
-      lineNo: 1, name: 'Demo USB-C cable', hsnCode: '8544', pricePaise: 29900, quantity: 2, gstRateBp: 1800,
+      lineNo: 1, sku: 'DEMO-CABLE-01', name: 'Demo USB-C cable', hsnCode: '8544', pricePaise: 29900, quantity: 2, gstRateBp: 1800,
       discountPaise: 1800, taxablePaise: 58000, cgstPaise: 5220, sgstPaise: 5220, amountPaise: 68440, imeis: [],
     }]);
   });

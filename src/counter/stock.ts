@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { validateBarcode } from '../domain/barcode.js';
 import { can, type Action, type Actor } from '../domain/permissions.js';
+import { syncDeviceId } from './provision.js';
 import { addUnits, restoreUnits, takeUnits, validateUnits, type PhoneUnit } from './serials.js';
 import { addAtAverage, addStock, moveSpecific, removeStock } from './valuation.js';
 
@@ -81,7 +82,7 @@ function operate<T>(database: DatabaseSync, actor: Actor, action: Action, now: n
       const operationId = randomUUID();
       database.prepare('INSERT INTO audit_events (id, user_id, action, entity_id, created_at) VALUES (?, ?, ?, ?, ?)').run(randomUUID(), actor.userId, type, entityId, createdAt);
       database.prepare('INSERT INTO outbox (id, sequence, type, payload, created_at) VALUES (?, ?, ?, ?, ?)').run(operationId, sequence, type, JSON.stringify({
-        operationId, type, schemaVersion: 1, deviceId: String(device.id), branchId: String(device.branch_id), sequence, userId: actor.userId, createdAt, ...payload,
+        operationId, type, schemaVersion: 1, deviceId: syncDeviceId(database), branchId: String(device.branch_id), sequence, userId: actor.userId, createdAt, ...payload,
       }), createdAt);
       database.prepare('UPDATE devices SET last_sequence = ?, last_seen_at = ? WHERE id = ?').run(sequence, now, String(device.id));
     }
@@ -118,10 +119,12 @@ export function addProduct(database: DatabaseSync, actor: Actor, product: NewPro
     }
     if (device.branch_code === null) throw new Error('Counter has no branch code');
     if (barcode && database.prepare('SELECT 1 FROM product_barcodes WHERE code = ?').get(barcode)) throw new Error('This barcode already belongs to another product');
-    if (!can(actor, 'stock.receive', String(device.branch_id), now) && product.openingQuantity > 0) throw new Error('Not allowed to add stock');
+    if (!can(actor, 'purchase.grn.spot', String(device.branch_id), now) && product.openingQuantity > 0) throw new Error('Not allowed to add opening stock');
     const prefix = `${String(device.branch_code)}-`;
     const last = database.prepare("SELECT max(CAST(substr(sku, ?) AS INTEGER)) AS n FROM products WHERE sku GLOB ? || '[0-9]*'").get(prefix.length + 1, prefix);
-    const sku = `${prefix}${String(Number(last?.n ?? 0) + 1).padStart(6, '0')}`;
+    // After a restore (D3) the server may hold product numbers this counter no longer has: never reuse them.
+    const floor = database.prepare('SELECT value FROM sync_state WHERE key = ?').get(`sku_floor:${String(device.branch_code)}`);
+    const sku = `${prefix}${String(Math.max(Number(last?.n ?? 0), Number(floor?.value ?? 0)) + 1).padStart(6, '0')}`;
     database.prepare('INSERT INTO products (sku, name, price_paise, price_version, active, hsn_code, gst_rate_bp, request_id, request_key, serial_tracked, imeis_per_unit) VALUES (?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)')
       .run(sku, name, product.pricePaise, product.hsnCode, product.gstRateBp, product.requestId, requestKey, tracked ? 1 : 0, imeisPerUnit);
     if (barcode) database.prepare('INSERT INTO product_barcodes (code, sku, created_at) VALUES (?, ?, ?)').run(barcode, sku, createdAt);
@@ -177,7 +180,7 @@ export function receiveStock(database: DatabaseSync, actor: Actor, receipt: Stoc
   if (reference && reference.length > 60) throw new Error('Reference is too long');
   const requestKey = JSON.stringify([lines.map(line => [line.sku, line.quantity, line.unitCostPaise, line.units ?? null]), reference]);
 
-  return operate(database, actor, 'stock.receive', now, 'stock.received', (device, createdAt) => {
+  return operate(database, actor, 'purchase.grn.spot', now, 'stock.received', (device, createdAt) => {
     const previous = database.prepare('SELECT request_key FROM receipts WHERE id = ?').get(receipt.requestId);
     if (previous) {
       if (previous.request_key !== requestKey) throw new Error('This receipt was already saved with different details');
@@ -253,7 +256,7 @@ export function adjustStock(database: DatabaseSync, actor: Actor, adjustment: St
 /** Owner-only stock value at weighted average cost. Products whose cost was never entered are listed with a null value. */
 export function stockValue(database: DatabaseSync, actor: Actor, now = Date.now()) {
   const device = database.prepare('SELECT branch_id FROM devices').get();
-  if (!device || !can(actor, 'stock.value', String(device.branch_id), now)) throw new Error('Only the owner can see stock value');
+  if (!device || !can(actor, 'stock.value', String(device.branch_id), now)) throw new Error('Not authorized to view stock value');
   const items = database.prepare(`SELECT p.sku, p.name, i.quantity, i.stock_value_paise FROM inventory i JOIN products p ON p.sku = i.sku
     WHERE i.branch_id = ? AND i.quantity > 0 ORDER BY p.name`).all(String(device.branch_id)).map(row => ({
     sku: String(row.sku), name: String(row.name), quantity: Number(row.quantity),
@@ -274,6 +277,8 @@ export interface ProductEdit {
   imeisPerUnit?: 1 | 2;
   /** The complete list of box barcodes this product should have. */
   barcodes: readonly string[];
+  /** Set when this edit applies an owner-app command (D9), so the server can mark the command applied. */
+  commandId?: string;
 }
 
 /** Owner edits a product. Past bills keep their own snapshot; a price or GST change starts a new price version. */
@@ -303,6 +308,13 @@ export function editProduct(database: DatabaseSync, actor: Actor, edit: ProductE
       serialTracked: Number(product.serial_tracked) === 1, imeisPerUnit: product.imeis_per_unit === null ? null : Number(product.imeis_per_unit),
     };
     const after = { name, pricePaise: edit.pricePaise, gstRateBp: edit.gstRateBp, hsnCode: edit.hsnCode, serialTracked: edit.serialTracked, imeisPerUnit };
+    const hasTransactionHistory = Number(database.prepare(`SELECT
+      EXISTS (SELECT 1 FROM movements WHERE sku = ?) OR
+      EXISTS (SELECT 1 FROM sale_lines WHERE sku = ?) OR
+      EXISTS (SELECT 1 FROM purchase_receipt_lines WHERE sku = ?) AS has_history`).get(edit.sku, edit.sku, edit.sku)!.has_history) === 1;
+    if (hasTransactionHistory && (before.hsnCode !== after.hsnCode || before.gstRateBp !== after.gstRateBp || before.serialTracked !== after.serialTracked || before.imeisPerUnit !== after.imeisPerUnit)) {
+      throw new Error('SKU, IMEI tracking, HSN and GST rate are locked after transaction history');
+    }
     if (before.serialTracked !== after.serialTracked || before.imeisPerUnit !== after.imeisPerUnit) {
       // Switching tracking only at zero stock keeps the two costing methods from mixing on one product.
       const stock = database.prepare('SELECT coalesce(sum(quantity), 0) AS n FROM inventory WHERE sku = ?').get(edit.sku)!.n;
@@ -329,6 +341,6 @@ export function editProduct(database: DatabaseSync, actor: Actor, edit: ProductE
     for (const code of added) link.run(code, edit.sku, createdAt);
     database.prepare('INSERT INTO product_edits (id, request_key, sku, user_id, changes, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(edit.requestId, requestKey, edit.sku, actor.userId, JSON.stringify(changes), createdAt);
-    return { result: { sku: edit.sku, priceVersion }, entityId: edit.sku, payload: { sku: edit.sku, ...after, barcodes, priceVersion, changes } };
+    return { result: { sku: edit.sku, priceVersion }, entityId: edit.sku, payload: { sku: edit.sku, ...after, barcodes, priceVersion, changes, ...(edit.commandId ? { commandId: edit.commandId } : {}) } };
   });
 }

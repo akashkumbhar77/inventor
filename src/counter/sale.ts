@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { financialYear, gstLine, invoiceNumber } from '../domain/gst.js';
 import { looksLikeImei } from '../domain/barcode.js';
-import { can, type Actor } from '../domain/permissions.js';
+import { can, maxDiscountBasisPoints, type Actor } from '../domain/permissions.js';
+import { syncDeviceId } from './provision.js';
 import { takeUnits } from './serials.js';
 import { moveSpecific, removeStock } from './valuation.js';
 
@@ -90,6 +91,9 @@ export function completeSale(database: DatabaseSync, actor: Actor, request: Sale
   validate(request);
   if (!can(actor, 'sale.create', request.branchId, now)) throw new Error('Not authorized to sell at this branch, or the sign-in has expired');
   if (request.lines.some(line => (line.discountPaise ?? 0) > 0) && !can(actor, 'sale.discount', request.branchId, now)) throw new Error('Not authorized to give discounts');
+  const discountLimitBp = Math.max(0, ...actor.grants
+    .filter(grant => grant.branchId === request.branchId)
+    .map(grant => maxDiscountBasisPoints(grant.role)));
 
   const { payment } = request;
   const tenderedPaise = payment.method === 'cash' ? payment.tenderedPaise : null;
@@ -125,6 +129,9 @@ export function completeSale(database: DatabaseSync, actor: Actor, request: Sale
       if (product.gst_rate_bp === null || product.hsn_code === null) throw new Error(`Product ${line.sku} has no GST rate or HSN code set`);
       const unitPricePaise = Number(product.price_paise);
       const gstRateBp = Number(product.gst_rate_bp);
+      const grossPaise = unitPricePaise * line.quantity;
+      const maximumDiscountPaise = Number(BigInt(grossPaise) * BigInt(discountLimitBp) / 10_000n);
+      if ((line.discountPaise ?? 0) > maximumDiscountPaise) throw new Error('Discount exceeds role limit');
       const tax = gstLine({ ratePaise: unitPricePaise, quantity: line.quantity, discountPaise: line.discountPaise ?? 0, gstRateBp });
       if (line.priceVersion !== undefined && line.priceVersion !== Number(product.price_version)) {
         throw new Error(`The price of ${String(product.name)} has changed; check the bill`);
@@ -178,7 +185,7 @@ export function completeSale(database: DatabaseSync, actor: Actor, request: Sale
     database.prepare("INSERT INTO audit_events (id, user_id, action, entity_id, created_at) VALUES (?, ?, 'sale.create', ?, ?)")
       .run(randomUUID(), actor.userId, saleId, createdAt);
     const payload = {
-      operationId, type: 'sale.completed', schemaVersion: 1, deviceId: String(device.id), branchId: request.branchId, sequence,
+      operationId, type: 'sale.completed', schemaVersion: 1, deviceId: syncDeviceId(database), branchId: request.branchId, sequence,
       saleId, invoiceNumber: invoice, checkoutId: request.checkoutId, userId: actor.userId, lines, totalPaise, createdAt,
       testBill: testBill === 1,
       customer: customerId === null ? (customerName === null ? null : { name: customerName }) : { id: customerId, name: customerName, mobile: consentedMobile },

@@ -14,7 +14,11 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: { id: string; name: 
   const discardUntil = useRef(0);
 
   useEffect(() => {
-    counterApi.users().then(setUsers, (e: Error) => setError(e.message));
+    const load = () => counterApi.users().then(setUsers, (e: Error) => setError(e.message));
+    void load();
+    // Staff arrive from the server (owner app → Staff); keep the list fresh while it is showing.
+    const timer = window.setInterval(() => void load(), 3000);
+    return () => window.clearInterval(timer);
   }, []);
   useEffect(() => () => { if (pending.current) window.clearTimeout(pending.current.timer); }, []);
 
@@ -23,7 +27,22 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: { id: string; name: 
     pending.current = null;
     setBusy(true);
     counterApi.signIn(user.id, value)
-      .then(result => onSignedIn({ ...user, canManageStock: result.canManageStock, canSell: result.canSell, canAdjust: result.canAdjust, canSeeValue: result.canSeeValue }), (e: Error) => setError(e.message))
+      .then(result => onSignedIn({
+        ...user,
+        canManageStock: result.canManageStock,
+        canReceiveSpot: result.canReceiveSpot,
+        canReceivePurchase: result.canReceivePurchase,
+        canCreatePurchaseOrder: result.canCreatePurchaseOrder,
+        canViewPurchaseOrders: result.canViewPurchaseOrders,
+        canRecordReturn: result.canRecordReturn,
+        canManageTransfers: result.canManageTransfers,
+        canViewTransfers: result.canViewTransfers,
+        canSell: result.canSell,
+        canAdjust: result.canAdjust,
+        canSeeValue: result.canSeeValue,
+        canManageDevices: result.canManageDevices,
+        discountLimitBasisPoints: result.discountLimitBasisPoints,
+      }), (e: Error) => setError(e.message))
       .finally(() => {
         setBusy(false);
         setPin('');
@@ -76,7 +95,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: { id: string; name: 
       <main className="signin">
         <h1>Who is billing?</h1>
         {error && <p className="counter-error" role="alert">{error}</p>}
-        {users?.length === 0 && <p className="counter-error" role="alert">No staff are set up on this counter yet.</p>}
+        {users?.length === 0 && <p className="hint" role="status">Waiting for staff from the server. The owner adds staff in the owner app (Staff page); they appear here after the next sync.</p>}
         <div className="signin-users">
           {users?.map(item => <button key={item.id} type="button" className="big-button" onClick={() => setUser(item)}>{item.name}</button>)}
         </div>
