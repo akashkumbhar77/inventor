@@ -9,6 +9,7 @@ import { checkConnection, ConnectionCheckError, enrolCounter, isAllowedServerUrl
 import { reregisterAsReplacement } from '../counter/restore.js';
 import { createSyncRunner } from '../counter/sync-runner.js';
 import { raiseNumberFloors, type NumberFloors } from '../counter/number-floors.js';
+import { applyBillingMode, countTestBills, type BillingMode } from '../counter/billing-mode.js';
 import { emailBillViaServer } from '../counter/bill-email-client.js';
 import type { ShopProfile } from '../counter/invoice.js';
 import { createCounterSession } from '../counter/session.js';
@@ -210,12 +211,12 @@ export function registerCounter(): () => void {
     // The ID is kept before the server sees it, so a connect interrupted after the server registered it can simply be retried.
     const deviceId = current ? syncDeviceId(database) : pendingDeviceId();
     try {
-      let enrolled: { secret: string; branchId: string; floors?: NumberFloors };
+      let enrolled: { secret: string; branchId: string; floors?: NumberFloors; billing?: BillingMode | null };
       let replacement: Awaited<ReturnType<typeof reregisterAsReplacement>> | null = null;
       try {
         enrolled = await enrolCounter({
           url, deviceId, branchId: current ? String(current.branch_id) : undefined, code, appVersion: app.getVersion(),
-          localLastSequence: current ? Number(current.last_sequence) : undefined,
+          localLastSequence: current ? Number(current.last_sequence) : undefined, testBills: current ? countTestBills(database) : 0,
         });
       } catch (error) {
         // D3: restored from a backup (the server holds more of its changes) or revoked: register again as a replacement.
@@ -228,6 +229,8 @@ export function registerCounter(): () => void {
       if (!current) provisionFromServer(id, enrolled.branchId);
       // Continue the branch's numbering: a new laptop replacing a failed one must not reissue invoice or product numbers.
       if (enrolled.floors) applyNumberFloors(enrolled.floors);
+      // Test or live billing, as this server is set up (it refused a counter with test bills if it is live).
+      if (enrolled.billing) log('info', 'billing.mode', { outcome: applyBillingMode(database, enrolled.billing, Date.now()), live: enrolled.billing.live });
       // The secret was just issued, so this mainly proves the round trip; it also catches a server on another branch.
       const checked = await checkConnection({ url, secret: enrolled.secret, deviceId: id }, enrolled.branchId);
       syncConfig.save({ url, secret: enrolled.secret });

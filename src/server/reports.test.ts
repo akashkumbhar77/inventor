@@ -115,6 +115,13 @@ describe('owner reports on synced data (step 5b)', () => {
     expect(JSON.stringify(data.sales)).not.toMatch(/buyerName":"[^"]/);
   });
 
+  it('leaves test bills out once the server bills live', async () => {
+    await sale('branch-a', 'A/2026-27/0009', NOW, 'A-000001', 1, 29900, false);
+    const live = await loadReportData(db, NOW, { includeTestBills: false });
+    expect(live.includesTestBills).toBe(false);
+    expect(live.sales.map(item => item.invoiceNo)).toEqual(['A/2026-27/0009']);
+  });
+
   it('serves the overview and branch charts from the synced sales', async () => {
     await serve();
 

@@ -1,4 +1,5 @@
 import type { CounterDatabase } from './sqlite.js';
+import { applyBillingMode } from './billing-mode.js';
 import { describeError, type CounterLog } from './log.js';
 import { isRestoreBlocked, markRestoreDetected } from './restore.js';
 import { fetchDeviceState, pullChanges, pushOutbox, SyncHttpError, SyncNetworkError, type SyncTarget } from './sync-client.js';
@@ -43,6 +44,7 @@ export function createSyncRunner(options: {
   const { database, log } = options;
 
   let state: SyncState = 'not_connected';
+  let billingBlockLogged = false;
   let settled: SyncState = 'not_connected';
   let lastSyncedAt: string | null = null;
   let lastAttemptAt: string | null = null;
@@ -97,6 +99,18 @@ export function createSyncRunner(options: {
         settle('restored', { serverLastSequence: remote.lastSequence, localLastSequence: local });
         later(SLOW_RETRY_MS);
         return;
+      }
+      // The server decides test or live billing for this deployment (2026-12-04).
+      if (remote.billing) {
+        const outcome = applyBillingMode(database, remote.billing, now());
+        if (outcome === 'blocked_test_bills' || outcome === 'kept_live') {
+          if (!billingBlockLogged) {
+            log('warn', outcome === 'kept_live' ? 'billing.kept_live' : 'billing.live_refused', {
+              reason: outcome === 'kept_live' ? 'the server says test, but this counter already bills live and stays live' : 'this counter has test bills; start it fresh before it bills live',
+            });
+          }
+          billingBlockLogged = true;
+        } else if (outcome !== 'unchanged') log('warn', 'billing.mode_changed', { outcome });
       }
       const summary = await pushOutbox(database, target, { fetch: options.fetch, now });
       if (stopped) return;

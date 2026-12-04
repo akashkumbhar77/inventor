@@ -91,7 +91,10 @@ describe('invoice', () => {
     const real = sell(database, 'c-2');
     expect(getInvoice(database, test.saleId).testBill).toBe(true);
     expect(getInvoice(database, real.saleId).testBill).toBe(false);
-    expect(whatsappMessage(getInvoice(database, real.saleId), TEST_SHOP)).toContain('Tax Invoice A/2026-27/0002');
+    // Live bills are titled "Bill", with no test wording, until tax invoices are switched on (decided 2026-12-04).
+    const message = whatsappMessage(getInvoice(database, real.saleId), TEST_SHOP);
+    expect(message).toContain('Bill A/2026-27/0002');
+    expect(message).not.toMatch(/TEST|Tax Invoice/);
   });
 
   it('refuses unknown bills and bills from another branch', () => {

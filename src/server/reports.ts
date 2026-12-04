@@ -7,10 +7,9 @@ import type { SqlRunner } from './sync.js';
  *
  * - Products the owner linked as the same item at both branches (D7) count as one product.
  * - Customer details never reach the server, so they are never in these records (or sent to the assistant).
- * - shortcut: test bills are included while the counters are in test mode (decided 2026-11-30); switch
- *   INCLUDE_TEST_BILLS off at go-live (on the go-live checklist).
+ * - test bills are included while the server is in test mode (decided 2026-11-30) and left out once it is live
+ *   (BILLING_MODE=live, decided 2026-12-04).
  */
-export const INCLUDE_TEST_BILLS = true;
 const DAYS = 70; // enough for this month vs last month, and 30 days vs the 30 before
 
 export interface Freshness {
@@ -32,7 +31,8 @@ const productKey = (branchId: string, sku: string, groupId: string | null) => (g
 const category = (serialTracked: boolean) => (serialTracked ? 'Phones (IMEI tracked)' : 'Other products');
 const isBranch = (value: string): value is Branch => value === 'branch-a' || value === 'branch-b';
 
-export async function loadReportData(db: SqlRunner, now: Date): Promise<ReportData> {
+export async function loadReportData(db: SqlRunner, now: Date, options: { includeTestBills?: boolean } = {}): Promise<ReportData> {
+  const includeTestBills = options.includeTestBills ?? true;
   const since = new Date(now.getTime() - DAYS * 86_400_000);
   const productRows = (await db.query<{ branch_id: string; sku: string; name: string; price_paise: string | number; serial_tracked: boolean; group_id: string | null; quantity: number | null; codes: string[] | null }>(`
     SELECT p.branch_id, p.sku, p.name, p.price_paise, p.serial_tracked, p.group_id, b.quantity,
@@ -59,7 +59,7 @@ export async function loadReportData(db: SqlRunner, now: Date): Promise<ReportDa
         'amountPaise', l.amount_paise, 'serialTracked', p.serial_tracked) ORDER BY l.line_no) AS lines
     FROM sale s JOIN sale_line l ON l.sale_id = s.id LEFT JOIN product p ON p.branch_id = s.branch_id AND p.sku = l.sku
     WHERE s.created_at >= $1 AND ($2 OR NOT s.test_bill)
-    GROUP BY s.id ORDER BY s.created_at`, [since, INCLUDE_TEST_BILLS])).rows;
+    GROUP BY s.id ORDER BY s.created_at`, [since, includeTestBills])).rows;
   const sales: DemoSale[] = saleRows.filter(row => isBranch(row.branch_id)).map(row => ({
     checkoutId: row.checkout_id, invoiceNo: row.invoice_number, issuedAt: row.created_at.toISOString(), branch: row.branch_id as Branch,
     buyerName: '', buyerPhone: '', salespersonName: '', totalPaise: Number(row.total_paise),
@@ -89,7 +89,7 @@ export async function loadReportData(db: SqlRunner, now: Date): Promise<ReportDa
     GROUP BY b.branch_id ORDER BY b.branch_id`)).rows.map(row => ({ branchId: row.branch_id, lastSync: row.last_sync ? row.last_sync.toISOString() : null, counters: row.counters }));
 
   return {
-    sales, products: [...products.values()], freshness, includesTestBills: INCLUDE_TEST_BILLS,
+    sales, products: [...products.values()], freshness, includesTestBills: includeTestBills,
     records: { movements, sales: [], receipts: [], returns: [], transfers: [] },
   };
 }

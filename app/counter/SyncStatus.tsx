@@ -19,7 +19,7 @@ function describe(status: CounterSyncStatus): string {
 }
 
 /** Always-visible sync state (FR-15). Billing never waits for sync; this only reports it. */
-export function SyncStatus({ signedIn, canConnect, onSessionEnded }: { signedIn: boolean; canConnect: boolean; onSessionEnded: () => void }) {
+export function SyncStatus({ signedIn, canConnect, onSessionEnded, onSynced }: { signedIn: boolean; canConnect: boolean; onSessionEnded: () => void; onSynced?: () => void }) {
   const [status, setStatus] = useState<CounterSyncStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [server, setServer] = useState('');
@@ -47,6 +47,11 @@ export function SyncStatus({ signedIn, canConnect, onSessionEnded }: { signedIn:
   useEffect(() => {
     if (signedIn && reading && reading.generation === generation.current && reading.status.signedInUserId === null) onSessionEnded();
   }, [signedIn, reading, onSessionEnded]);
+  // After each sync the server may have changed test or live billing: let the app re-read it (badge, bill wording).
+  const lastSyncedAt = status?.lastSyncedAt ?? null;
+  useEffect(() => {
+    if (lastSyncedAt) onSynced?.();
+  }, [lastSyncedAt, onSynced]);
   useEffect(() => {
     refresh();
     const timer = window.setInterval(refresh, 3000);
@@ -64,6 +69,7 @@ export function SyncStatus({ signedIn, canConnect, onSessionEnded }: { signedIn:
       setCode('');
       setOpen(false);
       refresh();
+      onSynced?.();
     } catch (e) {
       setError((e as Error).message);
     } finally {

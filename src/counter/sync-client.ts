@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { billingModeSchema, type BillingMode } from './billing-mode.js';
 import type { CounterDatabase } from './sqlite.js';
 import { ASSIGNABLE_ROLES } from '../domain/permissions.js';
 import { z } from 'zod';
@@ -253,7 +254,7 @@ function applyProductCommand(database: CounterDatabase, command: z.infer<typeof 
 }
 
 /** The server's view of this device (its last accepted change number), with the same error types as a push. */
-export async function fetchDeviceState(target: SyncTarget, send: typeof fetch = fetch): Promise<{ lastSequence: number; paused: boolean }> {
+export async function fetchDeviceState(target: SyncTarget, send: typeof fetch = fetch): Promise<{ lastSequence: number; paused: boolean; billing: BillingMode | null }> {
   const requestId = randomUUID();
   let response: Response;
   try {
@@ -263,8 +264,9 @@ export async function fetchDeviceState(target: SyncTarget, send: typeof fetch = 
   } catch (error) {
     throw new SyncNetworkError(requestId, error);
   }
-  const body = await response.json().catch(() => undefined) as { lastSequence?: unknown; paused?: unknown; code?: string } | undefined;
+  const body = await response.json().catch(() => undefined) as { lastSequence?: unknown; paused?: unknown; billing?: unknown; code?: string } | undefined;
   if (!response.ok) throw new SyncHttpError(response.status, body?.code, requestId);
   if (typeof body?.lastSequence !== 'number') throw new SyncHttpError(response.status, 'UNEXPECTED_RESPONSE', requestId);
-  return { lastSequence: body.lastSequence, paused: body.paused === true };
+  const billing = billingModeSchema.safeParse(body.billing);
+  return { lastSequence: body.lastSequence, paused: body.paused === true, billing: billing.success ? billing.data : null };
 }

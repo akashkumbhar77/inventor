@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { createEmailAlerts, msUntilNextSummary, type Alerts } from './alerts.js';
 import { createBillEmailSender } from './bill-email.js';
+import { billingModeFromEnv } from './billing.js';
 import { trustProxyFromEnv } from './proxy.js';
 import { createPostgresDatabase } from './postgres.js';
 import { parseTotpKey } from './totp.js';
@@ -24,6 +25,7 @@ if (!databaseUrl) {
 const port = Number(process.env.SYNC_PORT ?? process.env.PORT ?? 3100);
 const host = process.env.SYNC_HOST ?? '127.0.0.1';
 const trustProxy = trustProxyFromEnv(process.env.TRUST_PROXY);
+const billing = billingModeFromEnv(process.env);
 // Links in owner alert emails. On Railway the public domain is provided; locally the owner app is on this computer.
 const ownerAppUrl = process.env.OWNER_APP_URL
   ?? (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/owner/` : `http://127.0.0.1:${port}/owner/`);
@@ -87,7 +89,8 @@ const billEmail = alertSettings.BREVOAPIKEY && alertSettings.BREVO_SENDER_EMAIL
   ? createBillEmailSender({ email: { apiKey: alertSettings.BREVOAPIKEY, senderEmail: alertSettings.BREVO_SENDER_EMAIL } })
   : null;
 logger.log('bill_email.setup', { enabled: billEmail !== null });
-const application = await createSyncServer({ db, logger, alerts, ownerKey, assistantProvider, speech, billEmail, trustProxy, publicUrl });
+const application = await createSyncServer({ db, logger, alerts, ownerKey, assistantProvider, speech, billEmail, trustProxy, publicUrl, billing });
+logger.log('billing.mode', { live: billing.live, taxInvoice: billing.taxInvoice });
 if (trustProxy) logger.log('proxy.trusted', { headers: ['x-forwarded-proto', 'x-real-ip'] });
 await application.listen(port, host);
 logger.log('startup.listening', { url: await application.getUrl() });

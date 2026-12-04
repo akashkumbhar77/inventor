@@ -111,6 +111,6 @@ describe('connect-first enrolment', () => {
     const response = await fetch(`${baseUrl}/sync/v1/enrol`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ deviceId: 'new-counter', enrolmentCode: code, appVersion: '0.1.0' }) });
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ secret: expect.any(String), branchId: 'branch-b', invoiceFloors: {}, skuFloors: {} });
+    expect(await response.json()).toEqual({ secret: expect.any(String), branchId: 'branch-b', invoiceFloors: {}, skuFloors: {}, billing: { live: false, taxInvoice: false } });
   });
 });
