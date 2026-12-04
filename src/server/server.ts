@@ -13,6 +13,7 @@ import type { Speech } from '../demo/speech.js';
 import type { Alerts } from './alerts.js';
 import { BillEmailRefused, billEmailSchema, type BillEmailSender } from './bill-email.js';
 import { ownerControllers, ownerMiddleware } from './owner-routes.js';
+import { requestOrigin } from './proxy.js';
 import { changesFor } from './staff.js';
 import { authenticateDevice, DeviceAuthError, pushOperations, pushSchema, type SyncDatabase } from './sync.js';
 
@@ -35,6 +36,8 @@ export async function createSyncServer(options: {
   speech?: Speech | null;
   /** Customer bill emails sent for counters through Brevo; without it the route answers 503. */
   billEmail?: BillEmailSender | null;
+  /** Reachable only through a TLS-terminating proxy such as Railway's edge (TRUST_PROXY=1). */
+  trustProxy?: boolean;
 }): Promise<INestApplication> {
   const now = options.now ?? (() => new Date());
   const logger = options.logger ?? createJsonLogger();
@@ -51,6 +54,21 @@ export async function createSyncServer(options: {
   function refused(requestId: string, deviceId: string, error: DeviceAuthError): never {
     logger.warn('sync.auth_refused', { requestId, deviceId, reason: error.message });
     throw new UnauthorizedException({ code: 'DEVICE_UNAUTHENTICATED', requestId });
+  }
+
+  /** For the host's health check: the process is up and can reach its database. Says nothing else. */
+  @Controller()
+  class HealthController {
+    @Get('health')
+    async health(@Req() request: TracedRequest) {
+      try {
+        await options.db.query('SELECT 1');
+        return { ok: true };
+      } catch (error) {
+        logger.error('health.database_unreachable', error, { requestId: request.requestId });
+        throw new ServiceUnavailableException({ code: 'UNHEALTHY', requestId: request.requestId });
+      }
+    }
   }
 
   @Controller('sync/v1')
@@ -146,7 +164,7 @@ export async function createSyncServer(options: {
     }
   }
 
-  @Module({ controllers: [SyncController, ...ownerControllers({ db: options.db, logger, now, ownerKey: options.ownerKey ?? null, assistantProvider: options.assistantProvider, speech: options.speech })] })
+  @Module({ controllers: [HealthController, SyncController, ...ownerControllers({ db: options.db, logger, now, ownerKey: options.ownerKey ?? null, assistantProvider: options.assistantProvider, speech: options.speech, trustProxy: options.trustProxy })] })
   class SyncModule {}
 
   const application = await NestFactory.create(SyncModule, { logger, bodyParser: false });
@@ -160,7 +178,7 @@ export async function createSyncServer(options: {
     response.on('close', () => {
       const fields = {
         requestId: request.requestId, method: request.method, path: request.url, status: response.statusCode, completed: response.writableFinished,
-        durationMs: Math.round(performance.now() - started), deviceId: request.headers['x-device-id'], remoteAddress: request.socket.remoteAddress,
+        durationMs: Math.round(performance.now() - started), deviceId: request.headers['x-device-id'], remoteAddress: requestOrigin(request, options.trustProxy ?? false).address,
       };
       if (response.statusCode >= 500 || !response.writableFinished) logger.error('http.request', fields);
       else if (response.statusCode >= 400) logger.warn('http.request', fields);
@@ -168,7 +186,7 @@ export async function createSyncServer(options: {
     });
     next();
   });
-  application.use(ownerMiddleware({ db: options.db, logger, now, staticDir: options.ownerStaticDir ?? resolve(import.meta.dirname, '../../owner-dist') }));
+  application.use(ownerMiddleware({ db: options.db, logger, now, staticDir: options.ownerStaticDir ?? resolve(import.meta.dirname, '../../owner-dist'), trustProxy: options.trustProxy }));
   // 50 sales with many lines can exceed Express's 100 KB default; a bill email carries a PDF of up to 2 MB as base64.
   (application as INestApplication & { useBodyParser(type: 'json', options: { limit: string }): void }).useBodyParser('json', { limit: '3mb' });
   return application;

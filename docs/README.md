@@ -20,6 +20,7 @@ This directory contains the planning and requirements documents for a two-branch
 14. [ECC installation](ECC.md): installed Copilot adapter, VS Code prompts and limitations.
 15. [Windows test install](WINDOWS_POC.md): building the test installer, recording each laptop and the proof-of-concept checks.
 16. [Central server and sync plan](SYNC_PLAN.md): proposed sync protocol, rejection and restore handling, delivery slices and open decisions.
+17. [Hosting on Railway](HOSTING_RAILWAY.md): the central server's Railway configuration, first deployment steps and open gaps.
 
 ## Reading the Diagrams
 

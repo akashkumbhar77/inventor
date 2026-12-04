@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { TLSSocket } from 'node:tls';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import {
   BadRequestException, Body, ConflictException, Controller, Delete, Get, Headers, HttpCode, HttpException, Param, Post, Query, Req, Res, ServiceUnavailableException,
@@ -18,15 +17,13 @@ import { maxSpokenCharacters, SpeechUnavailableError, type Speech } from '../dem
 import { loadReportData, type ReportData } from './reports.js';
 import { createProductCommand, decideMerge, listMergeSuggestions, listProducts, productChangesSchema } from './products.js';
 import { createStaff, listStaff, STAFF_ROLES, updateStaff } from './staff.js';
+import { requestOrigin } from './proxy.js';
 import { authenticateDevice, DeviceAuthError, listOpenIssues, resolveIssue, type SyncDatabase } from './sync.js';
 
 export type OwnerRequest = IncomingMessage & { requestId: string; owner?: OwnerView };
 const COOKIE = 'stockroom_owner';
 const PUBLIC_OWNER_ROUTES = new Set(['POST /api/owner/session', 'POST /api/owner/setup/start', 'POST /api/owner/setup/complete']);
 
-/** This computer, or HTTPS. Owner passwords and session cookies must not cross the shop network in plain HTTP. */
-const isLocalOrHttps = (request: IncomingMessage) =>
-  (request.socket as TLSSocket).encrypted === true || ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '');
 const readCookie = (request: IncomingMessage) => /(?:^|;\s*)stockroom_owner=([\w-]+)/.exec(request.headers.cookie ?? '')?.[1];
 
 function sendJson(response: ServerResponse, status: number, body: object): void {
@@ -42,7 +39,7 @@ const CONTENT_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf
  * local-or-HTTPS only, same-origin for changes, and a valid owner session for every route not listed as public.
  * Default-deny: a new owner route is protected without anyone remembering to add a check.
  */
-export function ownerMiddleware(options: { db: SyncDatabase; logger: LoggerService; now: () => Date; staticDir: string }) {
+export function ownerMiddleware(options: { db: SyncDatabase; logger: LoggerService; now: () => Date; staticDir: string; trustProxy?: boolean }) {
   const { db, logger } = options;
   const staticRoot = existsSync(options.staticDir) ? realpathSync(options.staticDir) : null;
   return (request: OwnerRequest, response: ServerResponse, next: () => void) => {
@@ -50,14 +47,15 @@ export function ownerMiddleware(options: { db: SyncDatabase; logger: LoggerServi
     const isApi = path.startsWith('/api/owner/') || path === '/api/owner';
     const isPage = path === '/owner' || path.startsWith('/owner/');
     if (!isApi && !isPage) return next();
-    if (!isLocalOrHttps(request)) {
-      logger.warn('owner.refused_remote', { requestId: request.requestId, path, remoteAddress: request.socket.remoteAddress });
+    // This computer, or HTTPS: owner passwords and session cookies must not cross a network in plain HTTP.
+    const origin = requestOrigin(request, options.trustProxy ?? false);
+    if (origin.scheme !== 'https' && !origin.local) {
+      logger.warn('owner.refused_remote', { requestId: request.requestId, path, remoteAddress: origin.address });
       return sendJson(response, 403, { code: 'OWNER_LOCAL_ONLY', message: 'The owner app opens only on the server computer until HTTPS is set up.', requestId: request.requestId });
     }
     if (isPage) return servePage(staticRoot, path, response);
     if (request.method !== 'GET' && request.method !== 'HEAD') {
-      const proto = (request.socket as TLSSocket).encrypted ? 'https' : 'http';
-      if (request.headers.origin !== `${proto}://${request.headers.host}`) {
+      if (request.headers.origin !== `${origin.scheme}://${request.headers.host}`) {
         logger.warn('owner.refused_origin', { requestId: request.requestId, path, origin: request.headers.origin });
         return sendJson(response, 403, { code: 'OWNER_BAD_ORIGIN', requestId: request.requestId });
       }
@@ -143,8 +141,11 @@ export function ownerControllers(options: {
   db: SyncDatabase; logger: LoggerService; now: () => Date; ownerKey: Buffer | null;
   /** Approved for real shop data on 2026-11-30 (requester); customer details never reach the server. */
   assistantProvider?: AssistantProvider | null; speech?: Speech | null;
+  /** Behind a TLS-terminating proxy (TRUST_PROXY=1): scheme and client address come from its headers. */
+  trustProxy?: boolean;
 }) {
   const { db, logger, now } = options;
+  const originOf = (request: IncomingMessage) => requestOrigin(request, options.trustProxy ?? false);
   const key = (requestId: string) => {
     if (!options.ownerKey) throw new ServiceUnavailableException({ code: 'OWNER_NOT_CONFIGURED', message: 'Owner sign-in is not set up on this server (OWNER_TOTP_KEY).', requestId });
     return options.ownerKey;
@@ -163,14 +164,14 @@ export function ownerControllers(options: {
       const input = parse(signInSchema, body, request.requestId);
       try {
         const session = await signIn(db, key(request.requestId), { ...input, now: now() });
-        const secure = (request.socket as TLSSocket).encrypted ? '; Secure' : '';
+        const secure = originOf(request).scheme === 'https' ? '; Secure' : '';
         response.setHeader('set-cookie', `${COOKIE}=${session.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${OWNER_LIMITS.sessionMs / 1000}${secure}`);
         logger.log('owner.signed_in', { requestId: request.requestId, ownerId: session.owner.id });
         return session.owner;
       } catch (error) {
         if (!(error instanceof OwnerAuthError)) throw error;
         // The reason is logged for the operator; the response is the same for every failure.
-        logger.warn('owner.sign_in_failed', { requestId: request.requestId, reason: error.reason, remoteAddress: request.socket.remoteAddress });
+        logger.warn('owner.sign_in_failed', { requestId: request.requestId, reason: error.reason, remoteAddress: originOf(request).address });
         throw new UnauthorizedException({ code: 'SIGN_IN_FAILED', message: error.message, requestId: request.requestId });
       }
     }
@@ -465,7 +466,8 @@ export function ownerControllers(options: {
     @Post('enrol')
     @HttpCode(200)
     async enrol(@Req() request: OwnerRequest, @Body() body: unknown) {
-      const address = request.socket.remoteAddress ?? 'unknown';
+      // Behind a proxy every request shares the proxy's address, so the client's address comes from its header.
+      const address = originOf(request).address;
       const record = failures.get(address);
       if (record && record.count >= 10 && record.until > Date.now()) {
         logger.warn('enrolment.rate_limited', { requestId: request.requestId, remoteAddress: address });

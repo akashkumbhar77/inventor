@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { createEmailAlerts, msUntilNextSummary, type Alerts } from './alerts.js';
 import { createBillEmailSender } from './bill-email.js';
+import { trustProxyFromEnv } from './proxy.js';
 import { createPostgresDatabase } from './postgres.js';
 import { parseTotpKey } from './totp.js';
 import { resolveProvider } from '../demo/assistant.js';
@@ -19,8 +20,13 @@ if (!databaseUrl) {
   logger.fatal?.('startup.config_missing', { missing: 'DATABASE_URL' });
   process.exit(1);
 }
-const port = Number(process.env.SYNC_PORT ?? 3100);
+// Hosts such as Railway set PORT; SYNC_PORT still wins when both are set.
+const port = Number(process.env.SYNC_PORT ?? process.env.PORT ?? 3100);
 const host = process.env.SYNC_HOST ?? '127.0.0.1';
+const trustProxy = trustProxyFromEnv(process.env.TRUST_PROXY);
+// Links in owner alert emails. On Railway the public domain is provided; locally the owner app is on this computer.
+const ownerAppUrl = process.env.OWNER_APP_URL
+  ?? (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/owner/` : `http://127.0.0.1:${port}/owner/`);
 const pool = new pg.Pool({ connectionString: databaseUrl, max: 10, connectionTimeoutMillis: 5000, application_name: 'stockroom-sync' });
 
 try {
@@ -48,7 +54,7 @@ if (missingAlertSettings.length > 0) {
 } else {
   alerts = createEmailAlerts({
     email: { apiKey: alertSettings.BREVOAPIKEY!, senderEmail: alertSettings.BREVO_SENDER_EMAIL!, senderName: 'Stockroom sync' },
-    ownerEmail: alertSettings.OWNER_ALERT_EMAIL!, db, logger, ownerAppUrl: `http://127.0.0.1:${port}/owner/`,
+    ownerEmail: alertSettings.OWNER_ALERT_EMAIL!, db, logger, ownerAppUrl,
   });
   // shortcut: the 09:00 India-time summary is skipped if the server is down at 09:00; a missed day is caught by the next one.
   const scheduleSummary = () => {
@@ -78,7 +84,8 @@ const billEmail = alertSettings.BREVOAPIKEY && alertSettings.BREVO_SENDER_EMAIL
   ? createBillEmailSender({ email: { apiKey: alertSettings.BREVOAPIKEY, senderEmail: alertSettings.BREVO_SENDER_EMAIL } })
   : null;
 logger.log('bill_email.setup', { enabled: billEmail !== null });
-const application = await createSyncServer({ db, logger, alerts, ownerKey, assistantProvider, speech, billEmail });
+const application = await createSyncServer({ db, logger, alerts, ownerKey, assistantProvider, speech, billEmail, trustProxy });
+if (trustProxy) logger.log('proxy.trusted', { headers: ['x-forwarded-proto', 'x-real-ip'] });
 await application.listen(port, host);
 logger.log('startup.listening', { url: await application.getUrl() });
 
